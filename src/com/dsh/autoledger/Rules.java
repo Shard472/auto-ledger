@@ -1,0 +1,253 @@
+package com.dsh.autoledger;
+
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 支付通知解析规则。刻意不依赖任何 Android API，方便在桌面 JVM 上直接跑测试。
+ */
+public final class Rules {
+
+    public static final String[] CATEGORIES = {
+            "餐饮", "交通", "购物", "居家", "医疗", "娱乐", "学习", "收入", "其他"
+    };
+
+    private static final Pattern AMT_YEN =
+            Pattern.compile("(?:[\u00a5\uffe5]|RMB\\s*|人民币\\s*)(\\d[\\d,]*(?:\\.\\d{1,2})?)");
+    private static final Pattern AMT_YUAN =
+            Pattern.compile("(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s*元");
+    /** 兜底：没有 ¥ / 元 时，认小数金额（如「支付成功 12.00」） */
+    private static final Pattern AMT_BARE =
+            Pattern.compile("(?<![\\d.])(\\d{1,7}\\.\\d{2})(?![\\d])");
+
+    /** 强支出信号：出现即判支出 */
+    private static final String[] EXP_STRONG = {
+            "支付成功", "付款成功", "成功付款", "成功支付", "消费", "支出", "扣款", "扣费",
+            "已支付", "转出", "缴费"
+    };
+    /** 强收入信号：没有强支出信号时才判收入 */
+    private static final String[] INC_STRONG = {
+            "到账", "到帐", "收款", "退款", "入账", "转入", "收入", "红包", "返现", "报销", "工资"
+    };
+    /** 弱信号：词本身方向不明确，但足以说明这是一条支付类通知 */
+    private static final String[] WEAK = {"支付", "付款", "转账", "汇款"};
+
+    /** 明显不是记账通知的内容，直接丢弃 */
+    private static final String[] NOISE = {
+            "验证码", "登录", "版本更新", "升级提醒", "优惠券", "活动", "领券", "抽奖",
+            "红包封面", "投票", "问卷", "广告", "推荐", "限时", "折扣", "降价", "账单已出", "还款提醒"
+    };
+
+    private static final String[][] CATEGORY_WORDS = {
+            {"餐饮", "餐", "饭", "food", "食", "面", "粉", "粥", "小吃", "烧烤", "火锅", "奶茶", "咖啡",
+                    "茶饮", "麦当劳", "肯德基", "星巴克", "瑞幸", "美团", "饿了么", "外卖",
+                    "海底捞", "喜茶", "蜜雪", "奈雪", "必胜客", "汉堡王", "老乡鸡", "西贝", "沙县",
+                    "汉堡", "披萨", "便当", "盒饭", "馕", "烤鱼", "酸菜鱼", "麻辣烫", "冒菜", "米粉",
+                    "蛋糕", "面包", "雪糕", "冰淇淋", "煎饼", "蒸饺", "饺子", "拉面", "米线",
+                    "鱼你", "沸腾鱼", "碳都", "烤肉", "食堂"},
+            {"交通", "地铁", "公交", "打车", "出租", "滴滴", "加油", "停车", "高速", "火车", "机票",
+                    "航空", "12306", "铁路", "单车", "充电桩", "ETC", "油站"},
+            {"购物", "淘宝", "天猫", "京东", "拼多多", "超市", "商场", "购物", "唯品会", "名创",
+                    "屈臣氏", "苏宁", "盒马", "永辉", "沃尔玛", "小米", "苹果", "华为", "服饰", "鞋",
+                    "便利店", "全家", "罗森", "7-11", "美宜佳", "便利蜂", "杂货", "日用", "文创"},
+            {"居家", "水费", "电费", "燃气", "物业", "话费", "宽带", "缴费", "房租", "家居", "宜家",
+                    "维修", "家政", "中国移动", "中国联通", "中国电信", "水电", "暖气", "取暖"},
+            {"医疗", "医院", "药", "诊所", "体检", "口腔", "挂号", "卫生", "医疗"},
+            {"娱乐", "电影", "游戏", "KTV", "会员", "视频", "音乐", "订阅", "爱奇艺", "腾讯视频",
+                    "网易云", "哔哩哔哩", "bilibili", "演出", "门票", "健身", "运动",
+                    "steam", "valve", "playstation", "索尼", "任天堂", "米哈游", "网易游戏", "企鹅"},
+            {"学习", "书", "课程", "培训", "教育", "考试", "学费", "文具", "知识", "得到", "极客时间",
+                    "助学", "图书馆", "打印", "复印", "资料"},
+            {"收入", "工资", "薪资", "奖金", "报销", "退款", "转入", "分红", "利息", "收入"}
+    };
+
+    public static final class Result {
+        public long cents;
+        public int kind;             // 0 支出 1 收入
+        public String merchant = "";
+        public String category = "其他";
+        public String rule = "";     // 命中的规则名，写进抓取日志便于校准
+    }
+
+    // ---------------- 金额 ----------------
+
+    /** "12.5" -> 1250，格式不合法时抛 NumberFormatException。 */
+    public static long parseCents(String raw) {
+        String s = raw == null ? "" : raw.trim().replace(",", "").replace("\uFF0C", "");
+        if (!s.matches("\\d{1,9}(\\.\\d{1,2})?")) throw new NumberFormatException("bad: " + raw);
+        int dot = s.indexOf('.');
+        String ip = dot < 0 ? s : s.substring(0, dot);
+        String fp = dot < 0 ? "00" : s.substring(dot + 1);
+        if (fp.length() == 1) fp = fp + "0";
+        return Long.parseLong(ip) * 100L + Long.parseLong(fp);
+    }
+
+    static long toCents(String num) {
+        String s = num.replace(",", "").trim();
+        int dot = s.indexOf('.');
+        String ip = dot < 0 ? s : s.substring(0, dot);
+        String fp = dot < 0 ? "00" : s.substring(dot + 1);
+        if (fp.length() == 1) fp = fp + "0";
+        if (fp.length() > 2) fp = fp.substring(0, 2);
+        if (ip.isEmpty()) ip = "0";
+        try {
+            return Long.parseLong(ip) * 100L + Long.parseLong(fp);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** 从文本里找第一个金额，返回分；找不到返回 -1。 */
+    public static long findCents(String text) {
+        if (text == null) return -1;
+        Matcher m = AMT_YEN.matcher(text);
+        if (m.find()) {
+            long c = toCents(m.group(1));
+            if (c > 0) return c;
+        }
+        m = AMT_YUAN.matcher(text);
+        if (m.find()) {
+            long c = toCents(m.group(1));
+            if (c > 0) return c;
+        }
+        m = AMT_BARE.matcher(text);
+        if (m.find()) {
+            long c = toCents(m.group(1));
+            if (c > 0) return c;
+        }
+        return -1;
+    }
+
+    // ---------------- 收支方向 ----------------
+
+    public static int guessKind(String text) {
+        if (text == null) return 0;
+        // 先看强支出（「支付成功」「消费」「扣款」…），再看强收入（「到账」「收款」…）
+        for (String w : EXP_STRONG) if (text.contains(w)) return 0;
+        for (String w : INC_STRONG) if (text.contains(w)) return 1;
+        // 「微信支付收款」这类：收款已在上一步判为收入，不会走到这里
+        return 0; // 默认按支出
+    }
+
+    // ---------------- 商户 ----------------
+
+    private static final String[] MERCHANT_PATTERNS = {
+            "(?:在|向)\\s*([^\\s，,。;；:：\\n]{2,24}?)\\s*(?:消费|付款|支付|转账|购买)",
+            "收款方\\s*[:：]?\\s*([^\\s，,。;；\\n]{1,24})",
+            "商户\\s*[:：]?\\s*([^\\s，,。;；\\n]{1,24})",
+            "付款给\\s*([^\\s，,。;；\\n]{1,24})",
+            "对方\\s*[:：]?\\s*([^\\s，,。;；\\n]{1,24})",
+            "交易对方\\s*[:：]?\\s*([^\\s，,。;；\\n]{1,24})",
+            "给\\s*([^\\s，,。;；\\n]{2,24})",
+            "来自\\s*([^\\s，,。;；\\n]{2,24})"
+    };
+
+    public static String findMerchant(String text) {
+        if (text == null) return "";
+        for (String p : MERCHANT_PATTERNS) {
+            Matcher m = Pattern.compile(p).matcher(text);
+            if (m.find()) {
+                String s = m.group(1).trim();
+                if (!s.isEmpty() && !s.matches("[¥￥\\d\\s.,]+")) return s;
+            }
+        }
+        return "";
+    }
+
+    // ---------------- 分类 ----------------
+
+    public static String guessCategory(String merchant, String note, int kind) {
+        String hay = (merchant == null ? "" : merchant) + " " + (note == null ? "" : note);
+        String lower = hay.toLowerCase();
+        for (String[] group : CATEGORY_WORDS) {
+            String name = group[0];
+            if (kind == 1 && !name.equals("收入")) continue;
+            if (kind == 0 && name.equals("收入")) continue;
+            for (int i = 1; i < group.length; i++) {
+                if (lower.contains(group[i].toLowerCase())) return name;
+            }
+        }
+        return kind == 1 ? "收入" : "其他";
+    }
+
+    // ---------------- 主流程 ----------------
+
+    private static boolean isNoise(String text) {
+        for (String n : NOISE) {
+            if (text.contains(n)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasPaymentVerb(String text) {
+        for (String w : EXP_STRONG) if (text.contains(w)) return true;
+        for (String w : INC_STRONG) if (text.contains(w)) return true;
+        for (String w : WEAK) if (text.contains(w)) return true;
+        return false;
+    }
+
+    /**
+     * 解析一条通知。不是记账通知就返回 null。
+     * @param pkg 应用包名
+     * @param title 通知标题
+     * @param body 通知正文（含展开文本）
+     */
+    public static Result parse(String pkg, String title, String body) {
+        if (pkg != null && pkg.startsWith("com.dsh.autoledger")) return null;
+        String text = ((title == null ? "" : title) + "\n" + (body == null ? "" : body)).trim();
+        if (text.isEmpty()) return null;
+        if (isNoise(text)) return null;
+
+        long cents = findCents(text);
+        if (cents <= 0) return null;
+
+        boolean knownApp = isKnownPaymentApp(pkg);
+        if (!knownApp && !hasPaymentVerb(text)) return null;
+
+        Result r = new Result();
+        r.cents = cents;
+        r.kind = guessKind(text);
+        r.merchant = findMerchant(text);
+        r.category = guessCategory(r.merchant, text, r.kind);
+        r.rule = knownApp ? ("app:" + shortPkg(pkg)) : "keyword";
+        return r;
+    }
+
+    static boolean isKnownPaymentApp(String pkg) {
+        if (pkg == null) return false;
+        String p = pkg.toLowerCase();
+        return p.equals("com.tencent.mm")
+                || p.equals("com.eg.android.alipaygphone")
+                || p.equals("com.unionpay")
+                || p.startsWith("com.icbc")
+                || p.startsWith("com.chinamworld")
+                || p.startsWith("cmb.")
+                || p.startsWith("com.bankcomm")
+                || p.startsWith("com.android.bankabc")
+                || p.startsWith("com.cmbchina")
+                || p.startsWith("com.spdb")
+                || p.startsWith("cn.com.spdb")
+                || p.startsWith("com.citic")
+                || p.startsWith("com.ecitic")
+                || p.startsWith("com.pingan")
+                || p.startsWith("com.chase")
+                || p.startsWith("com.tencent.mobileqq")
+                || p.startsWith("com.eg.android")
+                || p.startsWith("com.paypal")
+                || p.startsWith("com.antgroup");
+    }
+
+    private static String shortPkg(String pkg) {
+        if (pkg == null) return "";
+        if (pkg.equals("com.tencent.mm")) return "微信";
+        if (pkg.equals("com.eg.android.AlipayGphone")) return "支付宝";
+        int i = pkg.lastIndexOf('.');
+        return i < 0 ? pkg : pkg.substring(i + 1);
+    }
+
+    /** 同一条通知重复投递时用于去重。 */
+    public static String fingerprint(String pkg, long ts, long cents, int kind) {
+        long minute = ts / 60000L;
+        return (pkg == null ? "" : pkg) + "|" + minute + "|" + cents + "|" + kind;
+    }
+}

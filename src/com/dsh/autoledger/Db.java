@@ -1,0 +1,378 @@
+package com.dsh.autoledger;
+
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** 全本地 SQLite 存储。没有任何网络访问。 */
+public class Db extends SQLiteOpenHelper {
+
+    private static Db instance;
+
+    public static synchronized Db get(Context c) {
+        if (instance == null) instance = new Db(c.getApplicationContext());
+        return instance;
+    }
+
+    private Db(Context c) {
+        super(c, "ledger.db", null, 3);
+    }
+
+    @Override
+    public void onCreate(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE txn("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "ts INTEGER NOT NULL,"
+                + "cents INTEGER NOT NULL,"
+                + "kind INTEGER NOT NULL,"
+                + "category TEXT NOT NULL DEFAULT '其他',"
+                + "merchant TEXT NOT NULL DEFAULT '',"
+                + "note TEXT NOT NULL DEFAULT '',"
+                + "source INTEGER NOT NULL DEFAULT 0,"
+                + "raw TEXT NOT NULL DEFAULT '',"
+                + "src_cat TEXT NOT NULL DEFAULT '',"
+                + "fp TEXT NOT NULL DEFAULT '')");
+        db.execSQL("CREATE INDEX idx_txn_ts ON txn(ts)");
+        db.execSQL("CREATE INDEX idx_txn_fp ON txn(fp)");
+        db.execSQL("CREATE TABLE rawlog("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "ts INTEGER NOT NULL,"
+                + "pkg TEXT NOT NULL DEFAULT '',"
+                + "title TEXT NOT NULL DEFAULT '',"
+                + "body TEXT NOT NULL DEFAULT '',"
+                + "matched INTEGER NOT NULL DEFAULT 0,"
+                + "reason TEXT NOT NULL DEFAULT '')");
+        createMerchantTable(db);
+    }
+
+    private static void createMerchantTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS merchant_rule("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "merchant TEXT NOT NULL UNIQUE,"
+                + "category TEXT NOT NULL,"
+                + "updated INTEGER NOT NULL DEFAULT 0)");
+    }
+
+    @Override
+    public void onUpgrade(SQLiteDatabase db, int oldV, int newV) {
+        if (oldV < 2) createMerchantTable(db);
+        if (oldV < 3) {
+            try {
+                db.execSQL("ALTER TABLE txn ADD COLUMN src_cat TEXT NOT NULL DEFAULT ''");
+            } catch (Throwable ignored) {
+                // 列已存在
+            }
+        }
+    }
+
+    // ---------- 写 ----------
+
+    /** 指纹已存在时返回 -1。 */
+    public long insert(Txn t, String fp) {
+        if (!fp.isEmpty() && existsFp(fp)) return -1;
+        android.content.ContentValues cv = new android.content.ContentValues();
+        cv.put("ts", t.ts);
+        cv.put("cents", t.cents);
+        cv.put("kind", t.kind);
+        cv.put("category", t.category);
+        cv.put("merchant", t.merchant);
+        cv.put("note", t.note);
+        cv.put("source", t.source);
+        cv.put("raw", t.raw);
+        cv.put("src_cat", t.srcCat == null ? "" : t.srcCat);
+        cv.put("fp", fp);
+        return getWritableDatabase().insert("txn", null, cv);
+    }
+
+    public void update(Txn t) {
+        android.content.ContentValues cv = new android.content.ContentValues();
+        cv.put("ts", t.ts);
+        cv.put("cents", t.cents);
+        cv.put("kind", t.kind);
+        cv.put("category", t.category);
+        cv.put("merchant", t.merchant);
+        cv.put("note", t.note);
+        getWritableDatabase().update("txn", cv, "id=?", new String[]{String.valueOf(t.id)});
+    }
+
+    public void delete(long id) {
+        getWritableDatabase().delete("txn", "id=?", new String[]{String.valueOf(id)});
+    }
+
+    public void deleteAll() {
+        getWritableDatabase().delete("txn", null, null);
+        getWritableDatabase().delete("rawlog", null, null);
+    }
+
+    public void clearRaw() {
+        getWritableDatabase().delete("rawlog", null, null);
+    }
+
+    public boolean existsFp(String fp) {
+        Cursor c = getReadableDatabase().rawQuery("SELECT 1 FROM txn WHERE fp=? LIMIT 1", new String[]{fp});
+        boolean yes = c.moveToFirst();
+        c.close();
+        return yes;
+    }
+
+    /** 同一秒、同金额、同方向是否已存在（用于拦住「通知已抓 + 账单又导入」的重复）。 */
+    public boolean existsExact(long ts, long cents, int kind) {
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM txn WHERE ts=? AND cents=? AND kind=? LIMIT 1",
+                new String[]{String.valueOf(ts), String.valueOf(cents), String.valueOf(kind)});
+        boolean yes = c.moveToFirst();
+        c.close();
+        return yes;
+    }
+
+    /** 跨应用去重：同金额、同类型、时间窗内是否已有记录。 */
+    public boolean existsNearby(long cents, int kind, long fromTs, long toTs) {
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM txn WHERE cents=? AND kind=? AND ts>=? AND ts<=? LIMIT 1",
+                new String[]{String.valueOf(cents), String.valueOf(kind),
+                        String.valueOf(fromTs), String.valueOf(toTs)});
+        boolean yes = c.moveToFirst();
+        c.close();
+        return yes;
+    }
+
+    // ---------- 读 ----------
+
+    private Txn read(Cursor c) {
+        Txn t = new Txn();
+        t.id = c.getLong(c.getColumnIndexOrThrow("id"));
+        t.ts = c.getLong(c.getColumnIndexOrThrow("ts"));
+        t.cents = c.getLong(c.getColumnIndexOrThrow("cents"));
+        t.kind = c.getInt(c.getColumnIndexOrThrow("kind"));
+        t.category = c.getString(c.getColumnIndexOrThrow("category"));
+        t.merchant = c.getString(c.getColumnIndexOrThrow("merchant"));
+        t.note = c.getString(c.getColumnIndexOrThrow("note"));
+        t.source = c.getInt(c.getColumnIndexOrThrow("source"));
+        t.raw = c.getString(c.getColumnIndexOrThrow("raw"));
+        int sci = c.getColumnIndex("src_cat");
+        t.srcCat = sci < 0 ? "" : c.getString(sci);
+        return t;
+    }
+
+    public List<Txn> listRange(long from, long to) {
+        List<Txn> out = new ArrayList<Txn>();
+        Cursor c = getReadableDatabase().query("txn", null, "ts>=? AND ts<?",
+                new String[]{String.valueOf(from), String.valueOf(to)}, null, null, "ts DESC, id DESC");
+        while (c.moveToNext()) out.add(read(c));
+        c.close();
+        return out;
+    }
+
+    public List<Txn> listAll() {
+        List<Txn> out = new ArrayList<Txn>();
+        Cursor c = getReadableDatabase().query("txn", null, null, null, null, null, "ts DESC, id DESC");
+        while (c.moveToNext()) out.add(read(c));
+        c.close();
+        return out;
+    }
+
+    /** 返回 {支出分, 收入分}。 */
+    public long[] sums(long from, long to) {
+        long[] r = new long[]{0, 0};
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT kind, SUM(cents) FROM txn WHERE ts>=? AND ts<? GROUP BY kind",
+                new String[]{String.valueOf(from), String.valueOf(to)});
+        while (c.moveToNext()) {
+            int k = c.getInt(0);
+            long v = c.getLong(1);
+            if (k == 0) r[0] = v;
+            else if (k == 1) r[1] = v;
+        }
+        c.close();
+        return r;
+    }
+
+    /** 某类型下的分类汇总，按金额降序。元素为 {分类名, 金额分}。 */
+    public List<Object[]> categoryTotals(long from, long to, int kind) {
+        List<Object[]> out = new ArrayList<Object[]>();
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT category, SUM(cents) AS s FROM txn WHERE ts>=? AND ts<? AND kind=?"
+                        + " GROUP BY category ORDER BY s DESC",
+                new String[]{String.valueOf(from), String.valueOf(to), String.valueOf(kind)});
+        while (c.moveToNext()) {
+            out.add(new Object[]{c.getString(0), Long.valueOf(c.getLong(1))});
+        }
+        c.close();
+        return out;
+    }
+
+    public int count(long from, long to) {
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM txn WHERE ts>=? AND ts<?",
+                new String[]{String.valueOf(from), String.valueOf(to)});
+        c.moveToFirst();
+        int n = c.getInt(0);
+        c.close();
+        return n;
+    }
+
+    public int countAll() {
+        Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM txn", null);
+        c.moveToFirst();
+        int n = c.getInt(0);
+        c.close();
+        return n;
+    }
+
+    // ---------- 商户记忆：同一商户你改过一次分类，以后就按这个来 ----------
+
+    private static String normMerchant(String merchant) {
+        if (merchant == null) return "";
+        String s = merchant.trim().toLowerCase(java.util.Locale.US);
+        return s.length() < 2 ? "" : s;
+    }
+
+    /** 没有记忆时返回空串。 */
+    public String categoryForMerchant(String merchant) {
+        String key = normMerchant(merchant);
+        if (key.isEmpty()) return "";
+        try {
+            Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT category FROM merchant_rule WHERE merchant=? LIMIT 1", new String[]{key});
+            String v = c.moveToFirst() ? c.getString(0) : "";
+            c.close();
+            return v == null ? "" : v;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 用户手动修正分类时调用。商户太短（<2 字）不记，避免脏数据。 */
+    public void rememberMerchant(String merchant, String category) {
+        String key = normMerchant(merchant);
+        if (key.isEmpty() || category == null || category.isEmpty()) return;
+        try {
+            android.content.ContentValues cv = new android.content.ContentValues();
+            cv.put("merchant", key);
+            cv.put("category", category);
+            cv.put("updated", System.currentTimeMillis());
+            getWritableDatabase().insertWithOnConflict("merchant_rule", null, cv,
+                    SQLiteDatabase.CONFLICT_REPLACE);
+        } catch (Throwable t) {
+            android.util.Log.e("AutoLedger", "rememberMerchant failed: " + t, t);
+        }
+    }
+
+    /** 记忆优先，没有就用默认分类。 */
+    public String resolveCategory(String merchant, String fallback) {
+        String remembered = categoryForMerchant(merchant);
+        return remembered.isEmpty() ? fallback : remembered;
+    }
+
+    public int countMerchantRules() {
+        try {
+            Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM merchant_rule", null);
+            c.moveToFirst();
+            int n = c.getInt(0);
+            c.close();
+            return n;
+        } catch (Throwable t) {
+            android.util.Log.e("AutoLedger", "countMerchantRules failed: " + t, t);
+            return 0;
+        }
+    }
+
+    public void clearMerchantRules() {
+        try {
+            getWritableDatabase().delete("merchant_rule", null, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 按当前关键词规则重算已有账目的分类；有商户记忆的以记忆为准。返回改变的条数。 */
+    public int reclassify() {
+        List<Object[]> rows = new ArrayList<Object[]>();
+        Cursor c = getReadableDatabase().query("txn",
+                new String[]{"id", "merchant", "note", "kind", "category", "src_cat"},
+                null, null, null, null, null);
+        while (c.moveToNext()) {
+            rows.add(new Object[]{Long.valueOf(c.getLong(0)), c.getString(1),
+                    c.getString(2), Integer.valueOf(c.getInt(3)), c.getString(4),
+                    c.getString(5) == null ? "" : c.getString(5)});
+        }
+        c.close();
+
+        int changed = 0;
+        for (Object[] r : rows) {
+            long id = ((Long) r[0]).longValue();
+            String merchant = (String) r[1];
+            String note = (String) r[2];
+            int kind = ((Integer) r[3]).intValue();
+            String oldCat = (String) r[4];
+            String srcCat = (String) r[5];
+            // 原件自带的分类（支付宝「交易分类」）也算一条线索，不能丢
+            String newCat = resolveCategory(merchant,
+                    Rules.guessCategory(merchant, srcCat + " " + note, kind));
+            // 只做加法：关键词没命中（→其他）时不覆盖已有的具体分类，
+            // 否则会把原件给的好分类冲掉（实测会一次改坏 30+ 条）。
+            if ("其他".equals(newCat) && !"其他".equals(oldCat)) continue;
+            if (!newCat.equals(oldCat)) {
+                android.content.ContentValues cv = new android.content.ContentValues();
+                cv.put("category", newCat);
+                getWritableDatabase().update("txn", cv, "id=?", new String[]{String.valueOf(id)});
+                changed++;
+            }
+        }
+        return changed;
+    }
+
+    // ---------- 原始通知日志（用来校准解析规则） ----------
+
+    public void logRaw(long ts, String pkg, String title, String body, boolean matched, String reason) {
+        android.content.ContentValues cv = new android.content.ContentValues();
+        cv.put("ts", ts);
+        cv.put("pkg", pkg == null ? "" : pkg);
+        cv.put("title", title == null ? "" : title);
+        cv.put("body", body == null ? "" : body);
+        cv.put("matched", matched ? 1 : 0);
+        cv.put("reason", reason == null ? "" : reason);
+        getWritableDatabase().insert("rawlog", null, cv);
+        // 只保留最近 500 条
+        getWritableDatabase().execSQL(
+                "DELETE FROM rawlog WHERE id NOT IN (SELECT id FROM rawlog ORDER BY id DESC LIMIT 500)");
+    }
+
+    /** 元素为 {ts, pkg, title, body, matched, reason}。 */
+    public List<Object[]> listRaw(int limit) {
+        List<Object[]> out = new ArrayList<Object[]>();
+        Cursor c = getReadableDatabase().query("rawlog", null, null, null, null, null,
+                "id DESC", String.valueOf(limit));
+        while (c.moveToNext()) {
+            out.add(new Object[]{
+                    Long.valueOf(c.getLong(c.getColumnIndexOrThrow("ts"))),
+                    c.getString(c.getColumnIndexOrThrow("pkg")),
+                    c.getString(c.getColumnIndexOrThrow("title")),
+                    c.getString(c.getColumnIndexOrThrow("body")),
+                    Integer.valueOf(c.getInt(c.getColumnIndexOrThrow("matched"))),
+                    c.getString(c.getColumnIndexOrThrow("reason"))});
+        }
+        c.close();
+        return out;
+    }
+
+    public int countRaw() {
+        Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM rawlog", null);
+        c.moveToFirst();
+        int n = c.getInt(0);
+        c.close();
+        return n;
+    }
+
+    public long lastMatchedTs() {
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT MAX(ts) FROM rawlog WHERE matched=1", null);
+        c.moveToFirst();
+        long v = c.getLong(0);
+        c.close();
+        return v;
+    }
+}

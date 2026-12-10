@@ -1,0 +1,13 @@
+# 构建产物与签名材料（绝不入库）
+app-release.apk
+app-release.apk.idsig
+debug.keystore
+build/
+
+# 生成的图标：跑 python tools/make_icon.py 重新生成
+res/mipmap-*/
+res/drawable-*/
+
+# 个人财务数据，不公开
+docs/对账报告-*.md
+*.zip

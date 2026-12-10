@@ -1,0 +1,151 @@
+package com.dsh.autoledger;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.provider.Settings;
+
+import java.util.Calendar;
+
+/** 预算提醒 + 通知渠道。 */
+public class Notify {
+
+    public static final String CH_BUDGET = "budget";
+    public static final String CH_CAPTURE = "capture";
+    public static final String K_CONFIRM = "confirm_notify";
+    private static final int ID_BUDGET = 1001;
+    private static final long ALERT_GAP_MS = 6L * 3600L * 1000L; // 6 小时最多提醒一次
+
+    static long monthStart(int offset) {
+        Calendar c = Calendar.getInstance();
+        c.set(Calendar.DAY_OF_MONTH, 1);
+        c.set(Calendar.HOUR_OF_DAY, 0);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        c.add(Calendar.MONTH, offset);
+        return c.getTimeInMillis();
+    }
+
+    static void ensureChannel(Context c) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (nm.getNotificationChannel(CH_BUDGET) != null) return;
+        NotificationChannel ch = new NotificationChannel(CH_BUDGET, "预算提醒",
+                NotificationManager.IMPORTANCE_DEFAULT);
+        ch.setDescription("当月支出超出预算时提醒");
+        nm.createNotificationChannel(ch);
+    }
+
+    public static boolean canPost(Context c) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return c.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    /** 记完一笔后调用：超预算就发一条本地通知。 */
+    public static void checkBudget(Context c, Db db) {
+        try {
+            SharedPreferences p = c.getSharedPreferences("app", Context.MODE_PRIVATE);
+            long budget = p.getLong("budget_cents", 0L);
+            if (budget <= 0) return;
+            long spent = db.sums(monthStart(0), monthStart(1))[0];
+            if (spent <= budget) return;
+            long last = p.getLong("last_budget_alert", 0L);
+            if (System.currentTimeMillis() - last < ALERT_GAP_MS) return;
+            if (!canPost(c)) return;
+
+            ensureChannel(c);
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            Intent open = new Intent(c, MainActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(c, 0, open, PendingIntent.FLAG_IMMUTABLE);
+
+            Notification.Builder b = new Notification.Builder(c, CH_BUDGET);
+            b.setSmallIcon(android.R.drawable.stat_notify_more)
+                    .setContentTitle("本月已超预算")
+                    .setContentText("已花 ¥" + Ui.money(spent) + "，超出 ¥" + Ui.money(spent - budget))
+                    .setAutoCancel(true)
+                    .setContentIntent(pi);
+            nm.notify(ID_BUDGET, b.build());
+            p.edit().putLong("last_budget_alert", System.currentTimeMillis()).apply();
+        } catch (Throwable ignored) {
+            // 提醒失败不影响记账
+        }
+    }
+
+    /** 用户是否要「记账后提示」。 */
+    public static boolean confirmEnabled(Context c) {
+        try {
+            return c.getSharedPreferences("app", Context.MODE_PRIVATE)
+                    .getBoolean(K_CONFIRM, true);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    static void ensureCaptureChannel(Context c) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (nm.getNotificationChannel(CH_CAPTURE) != null) return;
+        NotificationChannel ch = new NotificationChannel(CH_CAPTURE, "记账提示",
+                NotificationManager.IMPORTANCE_LOW); // 静音，不打断，只在通知栏留一条
+        ch.setDescription("自动识别到一笔支付后，提示它被归到哪个分类");
+        ch.setShowBadge(false);
+        nm.createNotificationChannel(ch);
+    }
+
+    /** 自动记账成功后发一条提示：这笔被分到了哪个分类。 */
+    public static void confirmCapture(Context c, long ts, long cents, int kind,
+                                      String merchant, String category) {
+        try {
+            if (!confirmEnabled(c) || !canPost(c)) return;
+            ensureCaptureChannel(c);
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            Intent open = new Intent(c, MainActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(c, 1, open, PendingIntent.FLAG_IMMUTABLE);
+
+            String sign = kind == 0 ? "-" : "+";
+            String title = "已将该笔支付记为「" + category + "」";
+            String text = sign + "¥" + Ui.money(cents)
+                    + (merchant == null || merchant.isEmpty() ? "" : " · " + merchant);
+
+            Notification.Builder b = new Notification.Builder(c, CH_CAPTURE);
+            b.setSmallIcon(R.drawable.ic_stat)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setAutoCancel(true)
+                    .setShowWhen(true)
+                    .setWhen(ts)
+                    .setContentIntent(pi);
+            nm.notify((int) ((ts / 1000L) & 0x7fffffff), b.build());
+        } catch (Throwable t) {
+            android.util.Log.e("AutoLedger", "confirmCapture failed: " + t, t);
+        }
+    }
+
+    /** 用户是否已授权「通知使用权」。 */
+    public static boolean listenerEnabled(Context c) {
+        try {
+            String flat = Settings.Secure.getString(c.getContentResolver(),
+                    "enabled_notification_listeners");
+            return flat != null && flat.contains(c.getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+}
