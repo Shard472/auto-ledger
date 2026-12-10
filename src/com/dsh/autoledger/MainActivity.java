@@ -555,15 +555,15 @@ public class MainActivity extends Activity {
         l.setTag(label);
         l.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        StringBuilder sb = new StringBuilder();
-        if (sums[0] > 0) sb.append("-¥").append(Ui.money(sums[0]));
-        if (sums[1] > 0) {
-            if (sb.length() > 0) sb.append("  ");
-            sb.append("+¥").append(Ui.money(sums[1]));
-        }
-        TextView r = Ui.tv(this, sb.toString(), 12, Ui.HINT, false);
         row.addView(l);
-        row.addView(r);
+        if (sums[0] > 0) {
+            row.addView(Ui.tv(this, "-¥" + Ui.money(sums[0]), 12, Ui.EXP, false));
+        }
+        if (sums[1] > 0) {
+            TextView sumInc = Ui.tv(this, "+¥" + Ui.money(sums[1]), 12, Ui.INC, false);
+            Ui.pad(sumInc, this, 8, 0, 0, 0);
+            row.addView(sumInc);
+        }
         row.setTag(l);
         return row;
     }
@@ -617,7 +617,7 @@ public class MainActivity extends Activity {
         left.addView(s, slp);
 
         String sign = t.kind == 0 ? "-" : "+";
-        TextView amt = Ui.tv(this, sign + "¥" + Ui.money(t.cents), 16, t.kind == 0 ? Ui.TEXT : Ui.INC, true);
+        TextView amt = Ui.tv(this, sign + "¥" + Ui.money(t.cents), 16, t.kind == 0 ? Ui.EXP : Ui.INC, true);
 
         row.addView(left);
         row.addView(amt);
@@ -645,7 +645,7 @@ public class MainActivity extends Activity {
         card.setLayoutParams(clp);
 
         TextView label = Ui.tv(this, "本月支出", 12, Ui.SUB, false);
-        TextView amount = Ui.tv(this, "¥" + Ui.money(s[0]), 32, Ui.TEXT, true);
+        TextView amount = Ui.tv(this, "¥" + Ui.money(s[0]), 32, Ui.EXP, true);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         alp.topMargin = dp(6);
@@ -773,10 +773,10 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         Ui.pad(row, this, 16, 16, 16, 16);
-        row.addView(statBox("支出", s[0], Ui.TEXT));
+        row.addView(statBox("支出", s[0], Ui.EXP));
         row.addView(statBox("收入", s[1], Ui.INC));
         long net = s[1] - s[0];
-        row.addView(statBox("结余", net, net >= 0 ? Ui.ACC : Ui.EXP));
+        row.addView(statBox("结余", net, Ui.TEXT));
         top.addView(row);
         TextView cnt = Ui.tv(this, range == null ? ("共 " + n + " 笔记录")
                 : (range + " · 共 " + n + " 笔"), 11, Ui.HINT, false);
@@ -949,7 +949,7 @@ public class MainActivity extends Activity {
 
         row.addView(left);
         if (exp > 0) {
-            row.addView(Ui.tv(this, "-¥" + Ui.money(exp), 13, Ui.TEXT, false));
+            row.addView(Ui.tv(this, "-¥" + Ui.money(exp), 13, Ui.EXP, false));
         }
         if (inc > 0) {
             TextView incView = Ui.tv(this, "+¥" + Ui.money(inc), 13, Ui.INC, false);
@@ -1009,7 +1009,7 @@ public class MainActivity extends Activity {
 
         row.addView(left);
         if (exp > 0) {
-            row.addView(Ui.tv(this, "-¥" + Ui.money(exp), 13, Ui.TEXT, false));
+            row.addView(Ui.tv(this, "-¥" + Ui.money(exp), 13, Ui.EXP, false));
         }
         if (inc > 0) {
             TextView incView = Ui.tv(this, "+¥" + Ui.money(inc), 13, Ui.INC, false);
@@ -1277,7 +1277,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.3.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.3.2 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
