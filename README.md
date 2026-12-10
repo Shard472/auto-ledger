@@ -3,7 +3,7 @@
 一个**只装在你自己手机上**的记账应用：自动从微信支付 / 支付宝 / 银行 App 的支付通知里抓出金额，记成一笔账；漏掉的可以手动补，也可以导入官方账单 CSV 来对账。
 
 - 包名：`com.dsh.autoledger`
-- 版本：1.1.0（versionCode 8）
+- 版本：1.1.1（versionCode 9）
 - 版本号规则：只修 bug 加补丁位（1.0.x），加功能才升次版本（1.1.0），大改才到 2.0.0
 - 最低系统：Android 8.0（API 26），目标 SDK 34
 - 体积：约 81 KB
@@ -197,9 +197,9 @@ java -Dfile.encoding=UTF-8 -cp E:\t3 XlsxTest E:\xlsxtest
 
 | 项 | 结果 | 证据 |
 |---|---|---|
-| 构建 | 通过 | `aapt2 → javac(9 个源文件) → d8 → zipalign → apksigner` 全绿，APK 83,045 字节（1.1.0） |
+| 构建 | 通过 | `aapt2 → javac(9 个源文件) → d8 → zipalign → apksigner` 全绿，APK 83,043 字节（1.1.1） |
 | 签名 | 通过 | `apksigner verify` 输出 SHA-256 `f3b26072…e39aff`（签名证书不变） |
-| 版本 | 通过 | `aapt2 dump badging` → versionCode=8, versionName=1.1.0 |
+| 版本 | 通过 | `aapt2 dump badging` → versionCode=9, versionName=1.1.1 |
 | 安装 / 启动 | 通过 | `adb install -r` Success，启动无 crash |
 | 通知监听 | 通过 | 系统 `dumpsys notification` 显示 `LedgerService` 已绑定，`onNotificationPosted` 收到并解析 |
 | 自动记账 | 通过 | 5 条模拟支付通知 → 4 条入库：19.90 餐饮(瑞幸)、35.50 交通(滴滴)、45.80 支出(银行)、88.00 收入(收款到账) |

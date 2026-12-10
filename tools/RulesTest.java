@@ -78,6 +78,15 @@ public class RulesTest {
                 "您尾号1234的储蓄卡消费支出人民币45.80元，余额1,234.00元");
         check("银行取第一个金额", r7 == null ? null : r7.cents, 4580L);
 
+        System.out.println("\n== 小店/饮料类");
+        check("小卖部=购物", Rules.guessCategory("楼下小卖部", "", 0), "购物");
+        check("便利店=购物", Rules.guessCategory("全家便利店", "", 0), "购物");
+        check("副食店=购物", Rules.guessCategory("兴隆副食店", "", 0), "购物");
+        check("饮料=餐饮", Rules.guessCategory("鲜果饮料", "", 0), "餐饮");
+        check("矿泉水=餐饮", Rules.guessCategory("矿泉水", "", 0), "餐饮");
+        check("纯人名=其他", Rules.guessCategory("张三", "", 0), "其他");
+        check("扫码给个人=其他", Rules.guessCategory("张三", "收款方备注:二维码收款", 0), "其他");
+
         System.out.println("\n== 噪声过滤");
         expectNull("验证码", Rules.parse("com.tencent.mm", "微信", "验证码 123456，请勿泄露"));
         expectNull("活动推广", Rules.parse("com.taobao", "淘宝", "限时活动 ¥9.9 包邮"));
