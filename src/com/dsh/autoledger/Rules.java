@@ -8,10 +8,6 @@ import java.util.regex.Pattern;
  */
 public final class Rules {
 
-    public static final String[] CATEGORIES = {
-            "餐饮", "交通", "购物", "居家", "医疗", "娱乐", "学习", "收入", "其他"
-    };
-
     private static final Pattern AMT_YEN =
             Pattern.compile("(?:[\u00a5\uffe5]|RMB\\s*|人民币\\s*)(\\d[\\d,]*(?:\\.\\d{1,2})?)");
     private static final Pattern AMT_YUAN =
@@ -60,9 +56,33 @@ public final class Rules {
                     "网易云", "哔哩哔哩", "bilibili", "演出", "门票", "健身", "运动",
                     "steam", "valve", "playstation", "索尼", "任天堂", "米哈游", "网易游戏", "企鹅"},
             {"学习", "书", "课程", "培训", "教育", "考试", "学费", "文具", "知识", "得到", "极客时间",
-                    "助学", "图书馆", "打印", "复印", "资料"},
-            {"收入", "工资", "薪资", "奖金", "报销", "退款", "转入", "分红", "利息", "收入"}
+                    "助学", "图书馆", "打印", "复印", "资料"}
     };
+
+    /** 收入侧的分类与关键词（顺序即优先级） */
+    private static final String[][] INCOME_WORDS = {
+            {"工资", "工资", "薪资", "薪水", "奖金", "绩效", "补贴", "年终奖", "公积金"},
+            {"退款", "退款", "退货", "退费", "退还"},
+            {"红包", "红包", "压岁钱"},
+            {"报销", "报销", "差旅"},
+            {"理财", "利息", "收益", "分红", "理财", "基金", "余额宝", "零钱通"},
+            {"转账", "转账", "收款", "入账", "收到", "已收钱", "二维码收款", "转入"}
+    };
+
+    public static final String[] EXPENSE_CATEGORIES = {
+            "餐饮", "交通", "购物", "居家", "医疗", "娱乐", "学习", "其他"
+    };
+
+    public static final String[] INCOME_CATEGORIES = {
+            "工资", "转账", "红包", "退款", "报销", "理财", "收入", "其他"
+    };
+
+    public static String[] categoriesFor(int kind) {
+        return kind == 1 ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    }
+
+    /** 兼容旧引用：默认支出分类 */
+    public static final String[] CATEGORIES = EXPENSE_CATEGORIES;
 
     public static final class Result {
         public long cents;
@@ -163,7 +183,8 @@ public final class Rules {
         // 商户是更强的信号：超市里的「饮料」仍应归购物，医药超市里的「药」仍应归医疗。
         // 所以先用商户名判，判不出来再把备注/正文一起带上。
         String byMerchant = scan(mch(merchant), kind);
-        if (!"其他".equals(byMerchant)) return byMerchant;
+        boolean matched = kind == 1 ? !"收入".equals(byMerchant) : !"其他".equals(byMerchant);
+        if (matched) return byMerchant;
         return scan(mch(merchant) + " " + (note == null ? "" : note), kind);
     }
 
@@ -171,15 +192,13 @@ public final class Rules {
         return s == null ? "" : s;
     }
 
-    /** 按词表顺序扫描，命中即返回；不命中返回「其他」 */
+    /** 按词表顺序扫描，命中即返回；不命中时支出为「其他」、收入为「收入」 */
     private static String scan(String hay, int kind) {
         String lower = hay.toLowerCase();
-        for (String[] group : CATEGORY_WORDS) {
-            String name = group[0];
-            if (kind == 1 && !name.equals("收入")) continue;
-            if (kind == 0 && name.equals("收入")) continue;
+        String[][] groups = kind == 1 ? INCOME_WORDS : CATEGORY_WORDS;
+        for (String[] group : groups) {
             for (int i = 1; i < group.length; i++) {
-                if (lower.contains(group[i].toLowerCase())) return name;
+                if (lower.contains(group[i].toLowerCase())) return group[0];
             }
         }
         return kind == 1 ? "收入" : "其他";

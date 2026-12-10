@@ -768,7 +768,7 @@ public class MainActivity extends Activity {
         col.addView(catCard);
 
         if (statsPeriod == 0) {
-            LinearLayout wk = statCard("trend", "每周趋势");
+            LinearLayout wk = statCard("trend", "每周支出分类");
             if (!collapsedStats.contains("trend")) {
                 buildWeeklyRows(wk, from, to);
                 addBottomPad(wk);
@@ -852,7 +852,7 @@ public class MainActivity extends Activity {
             boolean open = expandedWeeks.contains(key);
             card.addView(weekRow(key, "第" + idx + "周", md(ws) + " - " + md(we - 1),
                     w[0], w[1], open));
-            if (open) buildWeekChart(card, ws, we);
+            if (open) buildWeekCategories(card, ws, we);
             any = true;
         }
         if (!any) {
@@ -875,17 +875,18 @@ public class MainActivity extends Activity {
         left.addView(Ui.tv(this, (open ? "▾ " : "▸ ") + label, 13, Ui.TEXT, false));
         left.addView(Ui.tv(this, sub, 10, Ui.HINT, false));
 
-        StringBuilder sb = new StringBuilder();
-        if (exp > 0) sb.append("-¥").append(Ui.money(exp));
-        if (inc > 0) {
-            if (sb.length() > 0) sb.append("  ");
-            sb.append("+¥").append(Ui.money(inc));
-        }
-        if (sb.length() == 0) sb.append("—");
-        TextView r = Ui.tv(this, sb.toString(), 13, exp > 0 ? Ui.TEXT : Ui.HINT, false);
-
         row.addView(left);
-        row.addView(r);
+        if (exp > 0) {
+            row.addView(Ui.tv(this, "-¥" + Ui.money(exp), 13, Ui.TEXT, false));
+        }
+        if (inc > 0) {
+            TextView incView = Ui.tv(this, "+¥" + Ui.money(inc), 13, Ui.INC, false);
+            Ui.pad(incView, this, 8, 0, 0, 0);
+            row.addView(incView);
+        }
+        if (exp <= 0 && inc <= 0) {
+            row.addView(Ui.tv(this, "—", 13, Ui.HINT, false));
+        }
         row.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -897,56 +898,25 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    /** 某一周的每日支出柱状图（周一 ~ 周日） */
-    private void buildWeekChart(LinearLayout card, long ws, long we) {
-        long[] exp = new long[7];
-        long max = 0;
-        for (int i = 0; i < 7; i++) {
-            long d = ws + i * 86400000L;
-            long[] s = db.sums(d, d + 86400000L);
-            exp[i] = s[0];
-            max = Math.max(max, s[0]);
-        }
-        if (max == 0) {
+    /** 某一周的支出分类明细 */
+    private void buildWeekCategories(LinearLayout card, long ws, long we) {
+        List<Object[]> cats = db.categoryTotals(ws, we, 0);
+        if (cats.isEmpty()) {
             TextView e = Ui.tv(this, "这一周没有支出", 11, Ui.HINT, false);
             Ui.pad(e, this, 16, 2, 16, 12);
             card.addView(e);
             return;
         }
-
-        LinearLayout chart = new LinearLayout(this);
-        chart.setOrientation(LinearLayout.HORIZONTAL);
-        chart.setGravity(Gravity.BOTTOM);
-        Ui.pad(chart, this, 16, 2, 16, 12);
-        String[] wd = {"一", "二", "三", "四", "五", "六", "日"};
-        for (int i = 0; i < 7; i++) {
-            LinearLayout column = new LinearLayout(this);
-            column.setOrientation(LinearLayout.VERTICAL);
-            column.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            column.setLayoutParams(new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-
-            TextView amt = Ui.tv(this, exp[i] > 0 ? String.valueOf(exp[i] / 100) : "", 9, Ui.HINT, false);
-            amt.setGravity(Gravity.CENTER);
-            column.addView(amt);
-
-            View bar = new View(this);
-            bar.setBackground(Ui.round(this, exp[i] > 0 ? Ui.ACC : Ui.CARD2, 3));
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(18), 0,
-                    Math.max(0.001f, (float) exp[i] / (float) max));
-            blp.topMargin = dp(2);
-            column.addView(bar, blp);
-
-            TextView lbl = Ui.tv(this, wd[i], 9, Ui.HINT, false);
-            lbl.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams llp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            llp.topMargin = dp(3);
-            column.addView(lbl, llp);
-            chart.addView(column);
+        long total = 0;
+        long max = 1;
+        for (Object[] o : cats) {
+            long v = ((Long) o[1]).longValue();
+            total += v;
+            max = Math.max(max, v);
         }
-        LinearLayout.LayoutParams clp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT, dp(120));
-        card.addView(chart, clp);
+        for (Object[] o : cats) {
+            card.addView(catRow((String) o[0], ((Long) o[1]).longValue(), max, total));
+        }
     }
 
     /** 本周每一天 */
@@ -955,11 +925,11 @@ public class MainActivity extends Activity {
             long de = d + 86400000L;
             long[] s = db.sums(d, de);
             String label = md(d) + " " + new SimpleDateFormat("EEE", Locale.CHINA).format(new Date(d));
-            card.addView(periodRow(label, "", s[0], s[1], ""));
+            card.addView(periodRow(label, "", s[0], s[1]));
         }
     }
 
-    private View periodRow(String label, String sub, long exp, long inc, String delta) {
+    private View periodRow(String label, String sub, long exp, long inc) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -973,23 +943,18 @@ public class MainActivity extends Activity {
             left.addView(Ui.tv(this, sub, 10, Ui.HINT, false));
         }
 
-        StringBuilder sb = new StringBuilder();
-        if (exp > 0) sb.append("-¥").append(Ui.money(exp));
-        if (inc > 0) {
-            if (sb.length() > 0) sb.append("  ");
-            sb.append("+¥").append(Ui.money(inc));
-        }
-        if (sb.length() == 0) sb.append("—");
-        TextView r = Ui.tv(this, sb.toString(), 13, exp > 0 ? Ui.TEXT : Ui.HINT, false);
-
         row.addView(left);
-        if (delta != null && !delta.isEmpty()) {
-            boolean down = delta.startsWith("-");
-            TextView d = Ui.tv(this, delta, 10, down ? Ui.INC : Ui.EXP, false);
-            Ui.pad(d, this, 0, 0, 8, 0);
-            row.addView(d);
+        if (exp > 0) {
+            row.addView(Ui.tv(this, "-¥" + Ui.money(exp), 13, Ui.TEXT, false));
         }
-        row.addView(r);
+        if (inc > 0) {
+            TextView incView = Ui.tv(this, "+¥" + Ui.money(inc), 13, Ui.INC, false);
+            Ui.pad(incView, this, 8, 0, 0, 0);
+            row.addView(incView);
+        }
+        if (exp <= 0 && inc <= 0) {
+            row.addView(Ui.tv(this, "—", 13, Ui.HINT, false));
+        }
         return row;
     }
 
@@ -1248,7 +1213,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.2.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.3.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1645,6 +1610,11 @@ public class MainActivity extends Activity {
 
         root.addView(Ui.tv(this, existing == null ? "记一笔" : "编辑账目", 17, Ui.TEXT, true));
 
+        // 分类网格：跟着「支出/收入」切换内容，所以先建好
+        final GridLayout grid = new GridLayout(this);
+        grid.setColumnCount(4);
+        final java.util.List<TextView> chipList = new java.util.ArrayList<TextView>();
+
         // 类型
         final TextView[] kindBtn = new TextView[2];
         LinearLayout kindRow = new LinearLayout(this);
@@ -1672,6 +1642,7 @@ public class MainActivity extends Activity {
                         kindBtn[j].setBackground(on ? Ui.round(MainActivity.this, Ui.CARD2, 12)
                                 : Ui.stroke(MainActivity.this, 0x00000000, Ui.LINE, 12));
                     }
+                    fillChips(grid, chipList, k, category);
                 }
             });
             kindBtn[i] = b;
@@ -1701,33 +1672,10 @@ public class MainActivity extends Activity {
         clp.topMargin = dp(16);
         root.addView(catLabel, clp);
 
-        final GridLayout grid = new GridLayout(this);
-        grid.setColumnCount(4);
         LinearLayout.LayoutParams glp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         glp.topMargin = dp(8);
-        final TextView[] chips = new TextView[Rules.CATEGORIES.length];
-        for (int i = 0; i < Rules.CATEGORIES.length; i++) {
-            final String name = Rules.CATEGORIES[i];
-            TextView chip = Ui.tv(this, name, 12, Ui.SUB, false);
-            chip.setGravity(Gravity.CENTER);
-            Ui.pad(chip, this, 0, 8, 0, 8);
-            GridLayout.LayoutParams gplp = new GridLayout.LayoutParams();
-            gplp.width = 0;
-            gplp.columnSpec = GridLayout.spec(i % 4, 1f);
-            gplp.rowSpec = GridLayout.spec(i / 4);
-            gplp.setMargins(dp(3), dp(3), dp(3), dp(3));
-            chip.setLayoutParams(gplp);
-            chip.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    category[0] = name;
-                    restyleChips(chips, name);
-                }
-            });
-            chips[i] = chip;
-            grid.addView(chip);
-        }
+        fillChips(grid, chipList, kind[0], category);
         root.addView(grid, glp);
 
         // 备注
@@ -1779,7 +1727,6 @@ public class MainActivity extends Activity {
         });
         root.addView(time, tlp);
 
-        restyleChips(chips, category[0]);
         for (int j = 0; j < 2; j++) {
             boolean on = j == kind[0];
             kindBtn[j].setTextColor(on ? Ui.TEXT : Ui.SUB);
@@ -1849,12 +1796,48 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void restyleChips(TextView[] chips, String selected) {
-        for (int i = 0; i < chips.length; i++) {
-            String name = Rules.CATEGORIES[i];
-            boolean on = name.equals(selected);
-            chips[i].setTextColor(on ? Ui.TEXT : Ui.SUB);
-            chips[i].setBackground(on ? Ui.round(this, Ui.ACC, 10)
+    /** 按当前收支类型重建分类 chips；沿用已选分类，不在新列表里就取默认值 */
+    private void fillChips(GridLayout grid, java.util.List<TextView> chips, int kind, String[] category) {
+        grid.removeAllViews();
+        chips.clear();
+        String[] names = Rules.categoriesFor(kind);
+        boolean kept = false;
+        for (String n : names) {
+            if (n.equals(category[0])) kept = true;
+        }
+        if (!kept) {
+            // 收入默认「收入」，支出默认第一项（餐饮）
+            category[0] = kind == 1 ? "收入" : names[0];
+        }
+        for (int i = 0; i < names.length; i++) {
+            final String name = names[i];
+            TextView chip = Ui.tv(this, name, 12, Ui.SUB, false);
+            chip.setGravity(Gravity.CENTER);
+            Ui.pad(chip, this, 0, 8, 0, 8);
+            GridLayout.LayoutParams gplp = new GridLayout.LayoutParams();
+            gplp.width = 0;
+            gplp.columnSpec = GridLayout.spec(i % 4, 1f);
+            gplp.rowSpec = GridLayout.spec(i / 4);
+            gplp.setMargins(dp(3), dp(3), dp(3), dp(3));
+            chip.setLayoutParams(gplp);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    category[0] = name;
+                    restyleChips(chips, name);
+                }
+            });
+            chips.add(chip);
+            grid.addView(chip);
+        }
+        restyleChips(chips, category[0]);
+    }
+
+    private void restyleChips(java.util.List<TextView> chips, String selected) {
+        for (TextView chip : chips) {
+            boolean on = chip.getText().toString().equals(selected);
+            chip.setTextColor(on ? Ui.TEXT : Ui.SUB);
+            chip.setBackground(on ? Ui.round(this, Ui.ACC, 10)
                     : Ui.stroke(this, 0x00000000, Ui.LINE, 10));
         }
     }
