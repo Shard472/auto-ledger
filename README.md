@@ -3,7 +3,7 @@
 一个**只装在你自己手机上**的记账应用：自动从微信支付 / 支付宝 / 银行 App 的支付通知里抓出金额，记成一笔账；漏掉的可以手动补，也可以导入官方账单 CSV 来对账。
 
 - 包名：`com.dsh.autoledger`
-- 版本：1.2.0（versionCode 12）
+- 版本：1.2.1（versionCode 13）
 - 版本号规则：只修 bug 加补丁位（1.0.x），加功能才升次版本（1.1.0），大改才到 2.0.0
 - 最低系统：Android 8.0（API 26），目标 SDK 34
 - 体积：约 85 KB
@@ -116,7 +116,17 @@
 - **通知自动记过的账，导入时会被「补全」而不是丢弃**：自动通知常常不带商户名（微信扫码付款就是），只能落「其他」；导入账单时会把商户、分类、备注补上去，条数不变。
 - **导出**：设置 → 导出 CSV，生成带 BOM 的 UTF-8 文件，Excel 直接双击打开不乱码。
 
-## 六、已知限制（务必知道）
+## 六、后台会不会被清掉
+
+| 操作 | 还能自动记账吗 | 说明 |
+|---|---|---|
+| 从最近任务里划掉 | **一般能** | 通知监听和无障碍都是系统绑定的服务，不是靠 App 常驻 |
+| 系统设置里「强行停止」 | **不能** | Android 会把应用置为 stopped，所有服务解绑，直到你**手动再打开一次** |
+| 被省电策略清理 | 看厂商 | 国产 ROM 会额外杀；可在设置里点「忽略电池优化」争取，再在系统「自启动 / 受保护应用」里放行 |
+| 重启手机 | 一般能 | 两个权限在系统里保留了就自动恢复 |
+
+自查方法：打开小账 → 设置，看「通知读取权限」「无障碍读屏」「忽略电池优化」三行是不是绿的。
+## 七、已知限制（务必知道）
 
 | 限制 | 说明 |
 |---|---|
@@ -128,13 +138,13 @@
 | 没有云同步 | 数据只在这台手机上，换机前请先导出 CSV |
 | 未上架商店 | 只有本地安装包。上架需要开发者账号，且「通知使用权」在审核里会被追问用途，能否过审要按当时商店政策确认，我不打包票 |
 
-## 七、数据与隐私
+## 八、数据与隐私
 
 - 数据文件：`/data/data/com.dsh.autoledger/databases/ledger.db`（SQLite）。
 - 应用**没有申请 INTERNET 权限**，技术上无法联网上传任何内容。
 - 通知内容只在写入数据库前被本机正则解析；「最近抓到的通知」日志最多保留 500 条，可在该页面清空。
 
-## 八、自己重新构建
+## 九、自己重新构建
 
 工具链装在 `E:\AndroidBuild`（JDK 17 + Android SDK 34，约 700 MB）：
 
@@ -166,7 +176,7 @@ powershell -File .\build.ps1
 
 签名指纹（SHA-256）：`f3b26072f4a1e838d8c8aaaf77b54a80a636bd2cb66f968a6e97839467e39aff`
 
-## 九、目录结构
+## 十、目录结构
 
 ```
 auto-ledger/
@@ -194,7 +204,7 @@ auto-ledger/
    └─ make_icon.py              生成启动图标
 ```
 
-## 十、跑测试
+## 十一、跑测试
 
 ```powershell
 # 解析规则
@@ -211,13 +221,13 @@ javac -encoding UTF-8 -d E:\t3 src\com\dsh\autoledger\Rules.java src\com\dsh\aut
 java -Dfile.encoding=UTF-8 -cp E:\t3 XlsxTest E:\xlsxtest
 ```
 
-## 十一、验证记录（2026-12-10，Android 14 模拟器实跑）
+## 十二、验证记录（2026-12-10，Android 14 模拟器实跑）
 
 | 项 | 结果 | 证据 |
 |---|---|---|
-| 构建 | 通过 | `aapt2 → javac(9 个源文件) → d8 → zipalign → apksigner` 全绿，APK 87,227 字节（1.2.0） |
+| 构建 | 通过 | `aapt2 → javac(9 个源文件) → d8 → zipalign → apksigner` 全绿，APK 87,227 字节（1.2.1） |
 | 签名 | 通过 | `apksigner verify` 输出 SHA-256 `f3b26072…e39aff`（签名证书不变） |
-| 版本 | 通过 | `aapt2 dump badging` → versionCode=12, versionName=1.2.0 |
+| 版本 | 通过 | `aapt2 dump badging` → versionCode=13, versionName=1.2.1 |
 | 安装 / 启动 | 通过 | `adb install -r` Success，启动无 crash |
 | 通知监听 | 通过 | 系统 `dumpsys notification` 显示 `LedgerService` 已绑定，`onNotificationPosted` 收到并解析 |
 | 自动记账 | 通过 | 5 条模拟支付通知 → 4 条入库：19.90 餐饮(瑞幸)、35.50 交通(滴滴)、45.80 支出(银行)、88.00 收入(收款到账) |
@@ -267,6 +277,6 @@ java -Dfile.encoding=UTF-8 -cp E:\t3 XlsxTest E:\xlsxtest
 - **商户记忆永远写不进去**：编辑时 `t` 和 `existing` 是同一个对象，先改 `t.category` 再拿它跟 `existing.category` 比，永远相等 → 改成先存旧值再比较；
 - `Set-Content -Encoding UTF8` 给 Java 源码写进 BOM → javac 报「非法字符 '\ufeff'」，改用无 BOM 写入。
 
-## 十二、复现构建与踩坑
+## 十三、复现构建与踩坑
 
 见 `docs/build-notes.md`（aapt2 中文路径、PowerShell 编码、adb 引号、模拟器坐标等 6 个坑）。
