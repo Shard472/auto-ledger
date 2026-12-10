@@ -1214,7 +1214,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.1.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.1.3 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1461,6 +1461,7 @@ public class MainActivity extends Activity {
                 }
                 int added = 0;
                 int dup = 0;
+                int enriched = 0;
                 String extra = "";
                 if (p != null && p.error.isEmpty()) {
                     for (Txn t : p.items) {
@@ -1474,11 +1475,14 @@ public class MainActivity extends Activity {
                             dup++;
                             continue;
                         }
-                        // 通知已经自动记过的那笔，账单里还会再出现一条：
-                        // 两者时间差几秒到几分钟，按「同额 + 同方向 + 3 分钟内 + 对方来源是自动」拦掉。
-                        if (db.existsOtherSource(t.cents, t.kind,
-                                t.ts - 180000L, t.ts + 180000L, 0)) {
-                            dup++;
+                        // 通知已经自动记过的那笔：不重复插入，但要用账单里的商户/分类
+                        // 把它补全——自动通知常常没有商户名，只能落「其他」。
+                        long existId = db.findOtherSourceId(t.cents, t.kind,
+                                t.ts - 180000L, t.ts + 180000L, 0);
+                        if (existId > 0) {
+                            db.enrich(existId, t.merchant,
+                                    db.resolveCategory(t.merchant, t.category), t.note, t.srcCat);
+                            enriched++;
                             continue;
                         }
                         // 前缀必须保持 "csv|"——旧版本写入的指纹就是这个格式，
@@ -1494,7 +1498,8 @@ public class MainActivity extends Activity {
                 }
                 final boolean ok = p != null && p.error.isEmpty();
                 final String msg = ok
-                        ? ("导入完成（" + p.format + "）：新增 " + added + " 条，重复跳过 " + dup + " 条" + extra)
+                        ? ("导入完成（" + p.format + "）：新增 " + added + " 条，重复跳过 " + dup + " 条"
+                        + (enriched > 0 ? "，补全 " + enriched + " 条" : "") + extra)
                         : ("导入失败：" + (err.isEmpty() ? "文件无法解析" : err));
                 runOnUiThread(new Runnable() {
                     @Override

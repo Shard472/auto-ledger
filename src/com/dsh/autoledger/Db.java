@@ -145,6 +145,44 @@ public class Db extends SQLiteOpenHelper {
         return yes;
     }
 
+    /**
+     * 找一条「其他来源」的同额同向记录，返回 id；没有返回 -1。
+     * 用于导入账单时把自动捕获那笔补全（而不是丢掉）。
+     */
+    public long findOtherSourceId(long cents, int kind, long from, long to, int otherSource) {
+        long id = -1;
+        try {
+            Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT id FROM txn WHERE cents=? AND kind=? AND ts>=? AND ts<=? AND source=? LIMIT 1",
+                    new String[]{String.valueOf(cents), String.valueOf(kind),
+                            String.valueOf(from), String.valueOf(to), String.valueOf(otherSource)});
+            if (c.moveToFirst()) id = c.getLong(0);
+            c.close();
+        } catch (Throwable t) {
+            android.util.Log.e("AutoLedger", "findOtherSourceId failed: " + t, t);
+        }
+        return id;
+    }
+
+    /**
+     * 用账单里的信息补全一条已有记录（商户 / 分类 / 备注 / 原始分类）。
+     * 时间故意不动：改了会让下次导入又把它当成新记录。
+     */
+    public void enrich(long id, String merchant, String category, String note, String srcCat) {
+        try {
+            android.content.ContentValues cv = new android.content.ContentValues();
+            if (merchant != null && !merchant.isEmpty()) cv.put("merchant", merchant);
+            if (category != null && !category.isEmpty()) cv.put("category", category);
+            if (note != null && !note.isEmpty()) cv.put("note", note);
+            if (srcCat != null && !srcCat.isEmpty()) cv.put("src_cat", srcCat);
+            if (cv.size() > 0) {
+                getWritableDatabase().update("txn", cv, "id=?", new String[]{String.valueOf(id)});
+            }
+        } catch (Throwable t) {
+            android.util.Log.e("AutoLedger", "enrich failed: " + t, t);
+        }
+    }
+
     /** 跨应用去重：同金额、同类型、时间窗内是否已有记录。 */
     public boolean existsNearby(long cents, int kind, long fromTs, long toTs) {
         Cursor c = getReadableDatabase().rawQuery(
