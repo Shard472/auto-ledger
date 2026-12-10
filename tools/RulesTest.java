@@ -59,7 +59,7 @@ public class RulesTest {
         Rules.Result r4 = Rules.parse("com.tencent.mm", "微信支付", "微信支付收款 88.00元 已到账");
         check("收款到账金额", r4 == null ? null : r4.cents, 8800L);
         check("收款到账方向", r4 == null ? null : r4.kind, 1);
-        check("收款到账分类", r4 == null ? null : r4.category, "收入");
+        check("收款到账分类=转账", r4 == null ? null : r4.category, "转账");
 
         System.out.println("\n== 弱动词/裸金额（真实通知常见写法）");
         Rules.Result r5 = Rules.parse("com.eg.android.AlipayGphone", "支付宝",
@@ -93,6 +93,14 @@ public class RulesTest {
         check("小卖部+矿泉水=购物", Rules.guessCategory("楼下小卖部", "矿泉水", 0), "购物");
         check("食堂+可乐=餐饮", Rules.guessCategory("示例饭店", "可乐", 0), "餐饮");
 
+        System.out.println("\n== 收入细分");
+        check("工资", Rules.guessCategory("某某科技", "工资发放", 1), "工资");
+        check("红包", Rules.guessCategory("张三", "红包", 1), "红包");
+        check("退款", Rules.guessCategory("某店", "退款", 1), "退款");
+        check("报销", Rules.guessCategory("", "报销款", 1), "报销");
+        check("理财收益", Rules.guessCategory("余额宝", "收益", 1), "理财");
+        check("转账", Rules.guessCategory("李四", "转账", 1), "转账");
+        check("收入兜底", Rules.guessCategory("", "一笔款项", 1), "收入");
         System.out.println("\n== 噪声过滤");
         expectNull("验证码", Rules.parse("com.tencent.mm", "微信", "验证码 123456，请勿泄露"));
         expectNull("活动推广", Rules.parse("com.taobao", "淘宝", "限时活动 ¥9.9 包邮"));

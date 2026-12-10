@@ -64,7 +64,7 @@ public class CsvTest {
         check("来源=导入", t0.source, 2);
         Txn t2 = w.items.get(2);
         check("收入方向", t2.kind, 1);
-        check("收入分类", t2.category, "收入");
+        check("收入分类=转账", t2.category, "转账");
 
         System.out.println("\n== 支付宝账单导入（GBK 编码）");
         Csv.Parsed a = Csv.parse(new ByteArrayInputStream(alipayCsvGbk()));
