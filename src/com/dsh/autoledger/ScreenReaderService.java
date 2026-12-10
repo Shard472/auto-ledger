@@ -1,0 +1,159 @@
+package com.dsh.autoledger;
+
+import android.accessibilityservice.AccessibilityService;
+import android.content.Intent;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 读屏补商户：只在微信/支付宝的「支付成功」页面上读文字，
+ * 抓到收款方名称后，去补全通知刚才记下的那一笔（或直接新记一笔）。
+ * 只在页面停留期间工作，离开页面不再读任何东西。
+ */
+public class ScreenReaderService extends AccessibilityService {
+
+    public static final String WECHAT = "com.tencent.mm";
+    public static final String ALIPAY = "com.eg.android.AlipayGphone";
+
+    private static final long DEBOUNCE_MS = 2500L;      // 同一页面重复回调的间隔
+    private static final long MATCH_WINDOW_MS = 180000L; // 找通知那笔的时间窗
+
+    public static volatile boolean sConnected = false;
+
+    private String lastSig = "";
+    private long lastAt = 0;
+    private Db db;
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        sConnected = true;
+        db = Db.get(this);
+        android.util.Log.i("AutoLedger", "screen reader connected");
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        sConnected = false;
+        android.util.Log.i("AutoLedger", "screen reader unbound");
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    public void onInterrupt() {
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        try {
+            handle(event);
+        } catch (Throwable t) {
+            android.util.Log.e("AutoLedger", "screen read failed: " + t, t);
+        }
+    }
+
+    private void handle(AccessibilityEvent event) {
+        if (event == null) return;
+        String pkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
+        if (!WECHAT.equals(pkg) && !ALIPAY.equals(pkg)) return;
+        if (db == null) db = Db.get(this);
+        if (!getSharedPreferences("app", MODE_PRIVATE).getBoolean("screen_read", true)) return;
+
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return;
+
+        List<String> texts = new ArrayList<String>();
+        collect(root, texts, 0);
+        String joined = join(texts);
+        if (!looksLikePaid(joined)) return;
+
+        ScreenParser.Hit hit = ScreenParser.parse(texts);
+        if (hit == null || hit.cents <= 0) return;
+
+        long now = System.currentTimeMillis();
+        String sig = pkg + "|" + hit.cents + "|" + hit.merchant;
+        if (sig.equals(lastSig) && now - lastAt < DEBOUNCE_MS) return;
+        lastSig = sig;
+        lastAt = now;
+
+        apply(pkg, hit, now);
+    }
+
+    private void apply(String pkg, ScreenParser.Hit hit, long now) {
+        String merchant = hit.merchant == null ? "" : hit.merchant;
+        String category = db.resolveCategory(merchant, Rules.guessCategory(merchant, "", 0));
+
+        long matchId = merchant.isEmpty() ? -1
+                : db.findOtherSourceId(hit.cents, 0,
+                now - MATCH_WINDOW_MS, now + MATCH_WINDOW_MS, 0);
+
+        if (matchId > 0) {
+            // 通知刚记下那笔（没有商户名），用读屏结果补全
+            db.enrich(matchId, merchant, category, "", "");
+            db.logRaw(now, pkg, "读屏补全", brief(hit.page), true,
+                    "screen: " + merchant + " / " + hit.cents);
+        } else {
+            Txn t = new Txn();
+            t.ts = now;
+            t.cents = hit.cents;
+            t.kind = 0;
+            t.category = category;
+            t.merchant = merchant;
+            t.source = 0;
+            t.raw = "screen: " + brief(hit.page);
+            long id = db.insert(t, "screen|" + now + "|" + hit.cents);
+            if (id > 0) {
+                db.logRaw(now, pkg, "读屏记账", brief(hit.page), true,
+                        "screen: " + merchant + " / " + hit.cents);
+                Notify.confirmCapture(this, now, hit.cents, 0, merchant, category);
+                Notify.checkBudget(this, db);
+            } else {
+                db.logRaw(now, pkg, "读屏记账", brief(hit.page), true, "疑似重复，已跳过");
+            }
+        }
+
+        Intent i = new Intent(LedgerService.ACTION_REFRESH);
+        i.setPackage(getPackageName());
+        sendBroadcast(i);
+    }
+
+    private void collect(AccessibilityNodeInfo node, List<String> out, int depth) {
+        if (node == null || depth > 30 || out.size() > 400) return;
+        CharSequence t = node.getText();
+        if (t != null && t.length() > 0) out.add(t.toString());
+        CharSequence d = node.getContentDescription();
+        if (d != null && d.length() > 0 && (t == null || !d.toString().equals(t.toString()))) {
+            out.add(d.toString());
+        }
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            collect(node.getChild(i), out, depth + 1);
+        }
+    }
+
+    private static String join(List<String> texts) {
+        StringBuilder sb = new StringBuilder();
+        for (String t : texts) {
+            if (t == null || t.trim().isEmpty()) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(t.trim());
+        }
+        return sb.toString();
+    }
+
+    private static String brief(String page) {
+        String s = page.replace('\n', '|');
+        return s.length() > 320 ? s.substring(0, 320) : s;
+    }
+
+    private static boolean looksLikePaid(String s) {
+        String[] k = {"支付成功", "付款成功", "支付完成", "付款完成", "已支付", "已付款"};
+        for (String w : k) {
+            if (s.contains(w)) return true;
+        }
+        return false;
+    }
+}
