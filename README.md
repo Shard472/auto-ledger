@@ -188,7 +188,7 @@ auto-ledger/
 │  ├─ Txn.java                  数据结构
 │  └─ Ui.java                   配色与控件工具
 ├─ tools/                       单元测试与辅助脚本
-└─ docs/                        决策记录、构建踩坑、截图
+└─ docs/screenshots/            界面截图
 ```
 
 ## 十三、跑测试
@@ -241,7 +241,6 @@ java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
 | 折叠不闪屏 | 点卡片标题或「收起全部」只切显隐，页面不重建、不跳顶 |
 | 后台白名单 | 允许后 `dumpsys deviceidle whitelist` 出现本应用 |
 
-更多细节见 `docs/decisions-auto-ledger.md`（设计取舍）与 `docs/build-notes.md`（构建与踩坑）。
 
 ## 十五、踩过的坑（摘）
 
