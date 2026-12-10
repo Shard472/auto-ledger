@@ -160,7 +160,19 @@ public final class Rules {
     // ---------------- 分类 ----------------
 
     public static String guessCategory(String merchant, String note, int kind) {
-        String hay = (merchant == null ? "" : merchant) + " " + (note == null ? "" : note);
+        // 商户是更强的信号：超市里的「饮料」仍应归购物，医药超市里的「药」仍应归医疗。
+        // 所以先用商户名判，判不出来再把备注/正文一起带上。
+        String byMerchant = scan(mch(merchant), kind);
+        if (!"其他".equals(byMerchant)) return byMerchant;
+        return scan(mch(merchant) + " " + (note == null ? "" : note), kind);
+    }
+
+    private static String mch(String s) {
+        return s == null ? "" : s;
+    }
+
+    /** 按词表顺序扫描，命中即返回；不命中返回「其他」 */
+    private static String scan(String hay, int kind) {
         String lower = hay.toLowerCase();
         for (String[] group : CATEGORY_WORDS) {
             String name = group[0];

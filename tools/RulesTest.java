@@ -87,6 +87,12 @@ public class RulesTest {
         check("纯人名=其他", Rules.guessCategory("张三", "", 0), "其他");
         check("扫码给个人=其他", Rules.guessCategory("张三", "收款方备注:二维码收款", 0), "其他");
 
+        System.out.println("\n== 商户优先于备注");
+        check("超市买饮料=购物", Rules.guessCategory("示例超市", "饮料", 0), "购物");
+        check("无商户时看备注", Rules.guessCategory("", "饮料", 0), "餐饮");
+        check("小卖部+矿泉水=购物", Rules.guessCategory("楼下小卖部", "矿泉水", 0), "购物");
+        check("食堂+可乐=餐饮", Rules.guessCategory("示例饭店", "可乐", 0), "餐饮");
+
         System.out.println("\n== 噪声过滤");
         expectNull("验证码", Rules.parse("com.tencent.mm", "微信", "验证码 123456，请勿泄露"));
         expectNull("活动推广", Rules.parse("com.taobao", "淘宝", "限时活动 ¥9.9 包邮"));
