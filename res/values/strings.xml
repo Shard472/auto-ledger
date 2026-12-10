@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">小账</string>
+    <string name="access_desc">读取微信、支付宝的「支付成功」页面，抓取收款方名称，用来把账目的分类和商户补准确。内容只在本机处理，不上传、不联网。</string>
 </resources>

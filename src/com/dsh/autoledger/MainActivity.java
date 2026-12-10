@@ -1106,6 +1106,24 @@ public class MainActivity extends Activity {
         auto.addView(hint);
 
         auto.addView(Ui.divider(this));
+        boolean a11y = accessibilityEnabled();
+        auto.addView(settingRow("无障碍读屏（抓商户名）",
+                Ui.tv(this, a11y ? "已开启" : "未开启", 14, a11y ? Ui.INC : Ui.EXP, true),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        openAccessibilitySettings();
+                    }
+                }));
+        TextView a11yHint = Ui.tv(this,
+                "开启后，微信 / 支付宝的「支付成功」页会被读一次，抓收款方名称，把通知里缺的商户补上。"
+                        + "只在这两个 App 的支付页面读取，内容不出本机。",
+                11, Ui.HINT, false);
+        a11yHint.setLineSpacing(dp(3), 1f);
+        Ui.pad(a11yHint, this, 16, 10, 16, 12);
+        auto.addView(a11yHint);
+
+        auto.addView(Ui.divider(this));
         auto.addView(settingRow("最近抓到的通知（" + db.countRaw() + " 条）",
                 Ui.tv(this, "查看 ›", 13, Ui.ACC, false), new View.OnClickListener() {
                     @Override
@@ -1214,7 +1232,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.1.3 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.2.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1272,6 +1290,28 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             Toast.makeText(this, "打不开系统设置，请手动到「设置 → 通知 → 通知使用权」里开启",
                     Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** 「设置 → 无障碍」里是否已经勾选本应用 */
+    private boolean accessibilityEnabled() {
+        try {
+            String flat = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (flat == null) return false;
+            return flat.contains(getPackageName() + "/" + ScreenReaderService.class.getName())
+                    || flat.contains(getPackageName() + "/.ScreenReaderService");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void openAccessibilitySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            Toast.makeText(this, "在列表里找到「小账」并打开", Toast.LENGTH_LONG).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "打不开系统设置，请手动到「设置 → 无障碍」里开启", Toast.LENGTH_LONG).show();
         }
     }
 

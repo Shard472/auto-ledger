@@ -1,0 +1,140 @@
+package com.dsh.autoledger;
+
+import java.util.List;
+
+/**
+ * 从「支付成功」页面的文字里抠出金额和商户名。
+ * 纯 Java，方便用真实页面文案做单测；不依赖任何 Android API。
+ */
+public final class ScreenParser {
+
+    public static final class Hit {
+        public long cents;
+        public String merchant = "";
+        public String page = "";   // 整页文字，写日志用
+    }
+
+    /** 商户名的标签，命中后取后面的文本 */
+    private static final String[] LABELS = {
+            "收款方", "收款人", "商户名称", "商户全称", "商户", "付款给", "付款对象",
+            "交易对方", "对方账户", "对方"
+    };
+
+    /** 页面上常见但与商户无关的文案 */
+    private static final String[] IGNORE = {
+            "支付成功", "付款成功", "支付完成", "付款完成", "已支付", "已付款",
+            "完成", "返回", "知道了", "确定", "关闭", "查看账单", "查看详情", "账单详情",
+            "再逛逛", "继续使用", "分享", "微信支付", "支付宝", "扫一扫", "收付款",
+            "支付方式", "付款方式", "零钱", "零钱通", "余额", "余额宝", "花呗", "银行卡",
+            "信用卡", "储蓄卡", "积分", "优惠", "优惠券", "备注", "商品说明", "交易单号",
+            "商户单号", "创建时间", "支付时间", "订单号", "退款", "查看凭证", "电子凭证"
+    };
+
+    private static boolean ignored(String s) {
+        for (String w : IGNORE) {
+            if (s.equals(w)) return true;
+        }
+        return false;
+    }
+
+    /** 纯金额 / 纯数字 / 纯符号 的文本不是商户名 */
+    private static boolean looksLikeAmount(String s) {
+        String t = s.replace("¥", "").replace("￥", "").replace("元", "")
+                .replace(",", "").replace(" ", "").trim();
+        return t.matches("\\d+(\\.\\d{1,2})?");
+    }
+
+    private static boolean looksLikeMerchant(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        if (t.length() < 2 || t.length() > 40) return false;
+        if (ignored(t)) return false;
+        if (looksLikeAmount(t)) return false;
+        // 不要时间戳、纯英文按钮
+        if (t.matches(".*\\d{4}[-/年]\\d{1,2}.*")) return false;
+        return true;
+    }
+
+    /**
+     * @param texts 页面上的文字，按出现顺序
+     * @return 没金额或看起来不是支付页就返回 null
+     */
+    public static Hit parse(List<String> texts) {
+        if (texts == null || texts.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        for (String t : texts) {
+            if (t == null || t.trim().isEmpty()) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(t.trim());
+        }
+        String page = sb.toString();
+        long cents = Rules.findCents(page);
+        if (cents <= 0) return null;
+
+        Hit hit = new Hit();
+        hit.cents = cents;
+        hit.page = page;
+
+        // 1) 标签后面那一句
+        for (int i = 0; i < texts.size(); i++) {
+            String t = texts.get(i) == null ? "" : texts.get(i).trim();
+            if (t.isEmpty()) continue;
+            for (String label : LABELS) {
+                if (t.equals(label) || t.equals(label + "：") || t.equals(label + ":")) {
+                    String next = nextValue(texts, i + 1);
+                    if (looksLikeMerchant(next)) return hit(next, hit);
+                } else if (t.startsWith(label + "：") || t.startsWith(label + ":")) {
+                    String rest = t.substring(label.length() + 1).trim();
+                    if (looksLikeMerchant(rest)) return hit(rest, hit);
+                } else if (t.startsWith(label + " ")) {
+                    String rest = t.substring(label.length()).trim();
+                    if (looksLikeMerchant(rest)) return hit(rest, hit);
+                }
+            }
+        }
+
+        // 2) 没有标签：取金额附近那一条像商户的
+        int amountIdx = -1;
+        for (int i = 0; i < texts.size(); i++) {
+            String t = texts.get(i);
+            if (t == null) continue;
+            if (Rules.findCents(t) == cents) {
+                amountIdx = i;
+                break;
+            }
+        }
+        for (int offset = 1; offset <= 3 && amountIdx >= 0; offset++) {
+            int after = amountIdx + offset;
+            if (after < texts.size() && looksLikeMerchant(texts.get(after))) {
+                return hit(texts.get(after).trim(), hit);
+            }
+            int before = amountIdx - offset;
+            if (before >= 0 && looksLikeMerchant(texts.get(before))) {
+                return hit(texts.get(before).trim(), hit);
+            }
+        }
+
+        // 3) 实在没有：全页里挑第一条像商户的
+        for (String t : texts) {
+            if (looksLikeMerchant(t)) return hit(t.trim(), hit);
+        }
+        return hit;   // 商户为空，仍然返回金额
+    }
+
+    private static String nextValue(List<String> texts, int from) {
+        for (int i = from; i < texts.size(); i++) {
+            String t = texts.get(i);
+            if (t == null) continue;
+            String s = t.trim();
+            if (s.isEmpty()) continue;
+            if (ignored(s)) continue;
+            return s;
+        }
+        return "";
+    }
+
+    private static Hit hit(String merchant, Hit h) {
+        h.merchant = merchant;
+        return h;
+    }
+}
