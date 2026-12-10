@@ -58,8 +58,9 @@ public class Notify {
             SharedPreferences p = c.getSharedPreferences("app", Context.MODE_PRIVATE);
             long budget = p.getLong("budget_cents", 0L);
             if (budget <= 0) return;
-            long spent = db.sums(monthStart(0), monthStart(1))[0];
-            if (spent <= budget) return;
+            long[] sums = db.sums(monthStart(0), monthStart(1));
+            long net = sums[0] - sums[1];   // 预算看净支出：支出 − 收入
+            if (net <= budget) return;
             long last = p.getLong("last_budget_alert", 0L);
             if (System.currentTimeMillis() - last < ALERT_GAP_MS) return;
             if (!canPost(c)) return;
@@ -73,9 +74,10 @@ public class Notify {
             PendingIntent pi = PendingIntent.getActivity(c, 0, open, PendingIntent.FLAG_IMMUTABLE);
 
             Notification.Builder b = new Notification.Builder(c, CH_BUDGET);
-            b.setSmallIcon(android.R.drawable.stat_notify_more)
-                    .setContentTitle("本月已超预算")
-                    .setContentText("已花 ¥" + Ui.money(spent) + "，超出 ¥" + Ui.money(spent - budget))
+            b.setSmallIcon(R.drawable.ic_stat)
+                    .setContentTitle("本月净支出已超预算")
+                    .setContentText("已超额 ¥" + Ui.money(net - budget)
+                            + "（净支出 ¥" + Ui.money(net) + " / 预算 ¥" + Ui.money(budget) + "）")
                     .setAutoCancel(true)
                     .setContentIntent(pi);
             nm.notify(ID_BUDGET, b.build());

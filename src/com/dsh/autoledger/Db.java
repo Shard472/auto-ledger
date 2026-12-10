@@ -129,6 +129,22 @@ public class Db extends SQLiteOpenHelper {
         return yes;
     }
 
+    /**
+     * 时间窗内是否已有一条「其他来源」的记录。
+     * 通知的时间是推送时间，账单里是交易时间，两者可能差几秒到几分钟，
+     * 所以按「同金额 + 同方向 + 时间窗」判断，但只跟别的来源比，
+     * 避免误伤同一份账单里本就存在的两笔同额交易。
+     */
+    public boolean existsOtherSource(long cents, int kind, long from, long to, int otherSource) {
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM txn WHERE cents=? AND kind=? AND ts>=? AND ts<=? AND source=? LIMIT 1",
+                new String[]{String.valueOf(cents), String.valueOf(kind),
+                        String.valueOf(from), String.valueOf(to), String.valueOf(otherSource)});
+        boolean yes = c.moveToFirst();
+        c.close();
+        return yes;
+    }
+
     /** 跨应用去重：同金额、同类型、时间窗内是否已有记录。 */
     public boolean existsNearby(long cents, int kind, long fromTs, long toTs) {
         Cursor c = getReadableDatabase().rawQuery(

@@ -115,6 +115,12 @@ public class LedgerService extends NotificationListenerService {
             return;
         }
 
+        // 2) 账单里已经导入过同一笔（导入后通知才到），不再重复记
+        if (db.existsOtherSource(r.cents, r.kind, ts - DEDUP_WINDOW_MS, ts + DEDUP_WINDOW_MS, 2)) {
+            db.logRaw(ts, pkg, title, body.toString(), true, "账单已导入同一笔，已跳过");
+            return;
+        }
+
         // 2) 同一 App 同一条通知重复投递
         String fp = Rules.fingerprint(pkg, ts, r.cents, r.kind);
         Txn t = new Txn();

@@ -56,6 +56,13 @@ public class MainActivity extends Activity {
 
     /** 统计页周期：0 = 本月，1 = 本周 */
     private int statsPeriod = 0;
+    /** 账单页周期：0 = 按天，1 = 按周 */
+    private int listPeriod = 0;
+    /** 统计页里展开的周（key = 周一的毫秒） */
+    private final java.util.Set<String> expandedWeeks = new java.util.HashSet<String>();
+    /** 列表/统计页当前滚动位置，重绘后要还原，否则一展开就跳回顶部 */
+    private int lastScrollY = 0;
+    private int pendingScrollY = -1;
     /** 账单页是否「全部收起」 */
     private boolean listCollapsedAll = false;
     /** 单独收起的日期（yyyy-MM-dd） */
@@ -184,6 +191,8 @@ public class MainActivity extends Activity {
 
     private void switchTab(int idx) {
         tabIndex = idx;
+        lastScrollY = 0;
+        pendingScrollY = -1;
         for (int i = 0; i < tabs.length; i++) {
             boolean on = i == idx;
             tabs[i].setTextColor(on ? Ui.TEXT : Ui.SUB);
@@ -307,7 +316,7 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 listCollapsedAll = !listCollapsedAll;
                 if (!listCollapsedAll) collapsedDays.clear();
-                renderTab();
+                renderKeepScroll();
             }
         });
 
@@ -317,6 +326,32 @@ public class MainActivity extends Activity {
         // 账单页才需要「全部收起」；统计页顶部已经有自己的收起按钮
         if (tabIndex == 0) row.addView(fold);
         return row;
+    }
+
+    /** 记住滚动位置；重绘时若设置了 pendingScrollY 就还原回去 */
+    private void attachScrollMemory(final ScrollView sv) {
+        sv.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+            @Override
+            public void onScrollChange(View v, int x, int y, int oldX, int oldY) {
+                lastScrollY = y;
+            }
+        });
+        if (pendingScrollY >= 0) {
+            final int target = pendingScrollY;
+            pendingScrollY = -1;
+            sv.post(new Runnable() {
+                @Override
+                public void run() {
+                    sv.scrollTo(0, target);
+                }
+            });
+        }
+    }
+
+    /** 原位重绘（展开/折叠等），保持滚动位置 */
+    private void renderKeepScroll() {
+        pendingScrollY = lastScrollY;
+        renderTab();
     }
 
     // ---------------- 账单页 ----------------
@@ -330,8 +365,8 @@ public class MainActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         Ui.pad(col, this, 16, 0, 16, 110);
-
         col.addView(monthBar());
+        col.addView(listPeriodBar());
         col.addView(summaryCard());
 
         long from = monthFrom(monthOffset);
@@ -354,50 +389,11 @@ public class MainActivity extends Activity {
             empty.addView(e2, e2lp);
             col.addView(empty);
         } else {
-            // 按天分组：key 用 yyyy-MM-dd（稳定），label 用展示文案
-            Map<String, String> keyToLabel = new LinkedHashMap<String, String>();
-            Map<String, long[]> daySums = new LinkedHashMap<String, long[]>();
-            for (Txn t : list) {
-                String k = dayKey(t.ts);
-                if (!keyToLabel.containsKey(k)) {
-                    keyToLabel.put(k, dayLabel(t.ts));
-                    daySums.put(k, new long[]{0, 0});
-                }
-                long[] s = daySums.get(k);
-                if (t.kind == 0) s[0] += t.cents;
-                else s[1] += t.cents;
-            }
-            visibleDayKeys.clear();
-            visibleDayKeys.addAll(keyToLabel.keySet());
-
-            String lastDay = null;
-            LinearLayout card = null;
-            boolean firstInDay = true;
-            for (final Txn t : list) {
-                String k = dayKey(t.ts);
-                boolean folded = listCollapsedAll || collapsedDays.contains(k);
-                if (!k.equals(lastDay)) {
-                    if (card != null) col.addView(card);
-                    card = new LinearLayout(this);
-                    card.setOrientation(LinearLayout.VERTICAL);
-                    card.setBackground(Ui.round(this, Ui.CARD, 16));
-                    LinearLayout.LayoutParams clp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT);
-                    clp.bottomMargin = dp(12);
-                    card.setLayoutParams(clp);
-                    card.addView(dayHeader(k, keyToLabel.get(k), daySums.get(k), folded));
-                    lastDay = k;
-                    firstInDay = true;
-                }
-                if (folded) continue;
-                if (!firstInDay) card.addView(Ui.divider(this));
-                card.addView(txnRow(t));
-                firstInDay = false;
-            }
-            if (card != null) col.addView(card);
+            buildGroups(col, list, listPeriod == 1);
         }
 
         sv.addView(col);
+        attachScrollMemory(sv);
         wrap.addView(sv, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -417,6 +413,93 @@ public class MainActivity extends Activity {
         });
         wrap.addView(fab);
         return wrap;
+    }
+
+    /** 账单列表分组：按天或按周 */
+    private void buildGroups(LinearLayout col, List<Txn> list, boolean weekly) {
+        Map<String, String> keyToLabel = new LinkedHashMap<String, String>();
+        Map<String, long[]> sums = new LinkedHashMap<String, long[]>();
+        for (Txn t : list) {
+            String k = weekly ? weekKey(t.ts) : dayKey(t.ts);
+            if (!keyToLabel.containsKey(k)) {
+                keyToLabel.put(k, weekly ? weekLabel(t.ts) : dayLabel(t.ts));
+                sums.put(k, new long[]{0, 0});
+            }
+            long[] s = sums.get(k);
+            if (t.kind == 0) s[0] += t.cents;
+            else s[1] += t.cents;
+        }
+        visibleDayKeys.clear();
+        visibleDayKeys.addAll(keyToLabel.keySet());
+
+        String lastKey = null;
+        LinearLayout card = null;
+        boolean firstInGroup = true;
+        for (final Txn t : list) {
+            String k = weekly ? weekKey(t.ts) : dayKey(t.ts);
+            boolean folded = listCollapsedAll || collapsedDays.contains(k);
+            if (!k.equals(lastKey)) {
+                if (card != null) col.addView(card);
+                card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setBackground(Ui.round(this, Ui.CARD, 16));
+                LinearLayout.LayoutParams clp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.bottomMargin = dp(12);
+                card.setLayoutParams(clp);
+                card.addView(dayHeader(k, keyToLabel.get(k), sums.get(k), folded));
+                lastKey = k;
+                firstInGroup = true;
+            }
+            if (folded) continue;
+            if (!firstInGroup) card.addView(Ui.divider(this));
+            card.addView(txnRow(t));
+            firstInGroup = false;
+        }
+        if (card != null) col.addView(card);
+    }
+
+    /** 账单页顶部：按天 / 按周 */
+    private View listPeriodBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.pad(bar, this, 16, 0, 16, 6);
+        String[] names = {"按天", "按周"};
+        for (int i = 0; i < 2; i++) {
+            final int idx = i;
+            boolean on = idx == listPeriod;
+            TextView chip = Ui.tv(this, names[i], 12, on ? Ui.TEXT : Ui.SUB, on);
+            chip.setGravity(Gravity.CENTER);
+            Ui.pad(chip, this, 12, 5, 12, 5);
+            chip.setBackground(on ? Ui.round(this, Ui.CARD2, 10) : null);
+            LinearLayout.LayoutParams lp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(6);
+            chip.setLayoutParams(lp);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    listPeriod = idx;
+                    listCollapsedAll = false;
+                    collapsedDays.clear();
+                    renderKeepScroll();
+                }
+            });
+            bar.addView(chip);
+        }
+        return bar;
+    }
+
+    private static String weekKey(long ts) {
+        return "w" + dayKey(weekStartOf(ts));
+    }
+
+    private static String weekLabel(long ts) {
+        long ws = weekStartOf(ts);
+        long we = ws + 7L * 86400000L - 1;
+        boolean current = ws == weekStartOf(System.currentTimeMillis());
+        return md(ws) + " - " + md(we) + (current ? " · 本周" : "");
     }
 
     private View dayHeader(final String key, String label, long[] sums, boolean folded) {
@@ -452,7 +535,7 @@ public class MainActivity extends Activity {
                 } else {
                     collapsedDays.add(key);
                 }
-                renderTab();
+                renderKeepScroll();
             }
         });
         return row;
@@ -533,8 +616,21 @@ public class MainActivity extends Activity {
         TextView inc = Ui.tv(this, "收入 ¥" + Ui.money(s[1]), 12, Ui.INC, false);
         inc.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         long budget = budgetCents();
-        TextView bud = Ui.tv(this, budget <= 0 ? "预算未设置" : "预算 ¥" + Ui.money(budget),
-                12, Ui.HINT, false);
+        long net = s[0] - s[1];              // 净支出 = 支出 − 收入
+        boolean over = budget > 0 && net > budget;
+        String budText;
+        int budColor;
+        if (budget <= 0) {
+            budText = "预算未设置";
+            budColor = Ui.HINT;
+        } else if (over) {
+            budText = "预算 ¥" + Ui.money(budget) + " · 您已超额 ¥" + Ui.money(net - budget);
+            budColor = Ui.EXP;
+        } else {
+            budText = "预算 ¥" + Ui.money(budget);
+            budColor = Ui.HINT;
+        }
+        TextView bud = Ui.tv(this, budText, 12, budColor, false);
         statRow.addView(inc);
         statRow.addView(bud);
 
@@ -548,10 +644,10 @@ public class MainActivity extends Activity {
             track.setBackground(Ui.round(this, Ui.CARD2, 3));
             LinearLayout.LayoutParams tlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
             tlp.topMargin = dp(12);
-            float frac = Math.min(1f, (float) s[0] / (float) budget);
+            float frac = Math.min(1f, Math.max(0f, (float) net / (float) budget));
             if (frac > 0f) {
                 View fill = new View(this);
-                fill.setBackground(Ui.round(this, s[0] > budget ? Ui.EXP : Ui.ACC, 3));
+                fill.setBackground(Ui.round(this, over ? Ui.EXP : Ui.ACC, 3));
                 fill.setLayoutParams(new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.MATCH_PARENT, Math.max(0.001f, frac)));
                 track.addView(fill);
@@ -616,7 +712,7 @@ public class MainActivity extends Activity {
                     collapsedStats.add("daily");
                     collapsedStats.add("inc");
                 }
-                renderTab();
+                renderKeepScroll();
             }
         });
         bar.addView(foldAll);
@@ -702,6 +798,7 @@ public class MainActivity extends Activity {
         }
 
         sv.addView(col);
+        attachScrollMemory(sv);
         return sv;
     }
 
@@ -728,7 +825,7 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 if (collapsedStats.contains(key)) collapsedStats.remove(key);
                 else collapsedStats.add(key);
-                renderTab();
+                renderKeepScroll();
             }
         });
         card.addView(head);
@@ -741,29 +838,21 @@ public class MainActivity extends Activity {
         card.addView(pad);
     }
 
-    /** 本月各周的支出/收入 + 环比上周 */
+    /** 本月各周：点一行展开该周的每日柱状图 */
     private void buildWeeklyRows(LinearLayout card, long from, long to) {
         long ws = weekStartOf(from);
         if (ws < from) ws = from;
-        long prevExp = -1;
         int idx = 1;
         boolean any = false;
         for (; ws < to; ws += 7L * 86400000L, idx++) {
             long we = Math.min(ws + 7L * 86400000L, to);
             long[] w = db.sums(ws, we);
-            if (w[0] == 0 && w[1] == 0) {
-                prevExp = w[0];
-                continue;
-            }
-            String label = "第" + idx + "周";
-            String sub = md(ws) + " - " + md(we - 1);
-            String delta = "";
-            if (prevExp > 0) {
-                double pct = (w[0] - prevExp) * 100.0 / prevExp;
-                delta = (pct >= 0 ? "+" : "") + String.format(Locale.US, "%.0f%%", pct);
-            }
-            card.addView(periodRow(label, sub, w[0], w[1], delta));
-            prevExp = w[0];
+            if (w[0] == 0 && w[1] == 0) continue;
+            String key = "wk" + ws;
+            boolean open = expandedWeeks.contains(key);
+            card.addView(weekRow(key, "第" + idx + "周", md(ws) + " - " + md(we - 1),
+                    w[0], w[1], open));
+            if (open) buildWeekChart(card, ws, we);
             any = true;
         }
         if (!any) {
@@ -771,6 +860,93 @@ public class MainActivity extends Activity {
             Ui.pad(e, this, 16, 6, 16, 18);
             card.addView(e);
         }
+    }
+
+    private View weekRow(final String key, String label, String sub, long exp, long inc,
+                         boolean open) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.pad(row, this, 16, 9, 16, 9);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        left.addView(Ui.tv(this, (open ? "▾ " : "▸ ") + label, 13, Ui.TEXT, false));
+        left.addView(Ui.tv(this, sub, 10, Ui.HINT, false));
+
+        StringBuilder sb = new StringBuilder();
+        if (exp > 0) sb.append("-¥").append(Ui.money(exp));
+        if (inc > 0) {
+            if (sb.length() > 0) sb.append("  ");
+            sb.append("+¥").append(Ui.money(inc));
+        }
+        if (sb.length() == 0) sb.append("—");
+        TextView r = Ui.tv(this, sb.toString(), 13, exp > 0 ? Ui.TEXT : Ui.HINT, false);
+
+        row.addView(left);
+        row.addView(r);
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (expandedWeeks.contains(key)) expandedWeeks.remove(key);
+                else expandedWeeks.add(key);
+                renderKeepScroll();
+            }
+        });
+        return row;
+    }
+
+    /** 某一周的每日支出柱状图（周一 ~ 周日） */
+    private void buildWeekChart(LinearLayout card, long ws, long we) {
+        long[] exp = new long[7];
+        long max = 0;
+        for (int i = 0; i < 7; i++) {
+            long d = ws + i * 86400000L;
+            long[] s = db.sums(d, d + 86400000L);
+            exp[i] = s[0];
+            max = Math.max(max, s[0]);
+        }
+        if (max == 0) {
+            TextView e = Ui.tv(this, "这一周没有支出", 11, Ui.HINT, false);
+            Ui.pad(e, this, 16, 2, 16, 12);
+            card.addView(e);
+            return;
+        }
+
+        LinearLayout chart = new LinearLayout(this);
+        chart.setOrientation(LinearLayout.HORIZONTAL);
+        chart.setGravity(Gravity.BOTTOM);
+        Ui.pad(chart, this, 16, 2, 16, 12);
+        String[] wd = {"一", "二", "三", "四", "五", "六", "日"};
+        for (int i = 0; i < 7; i++) {
+            LinearLayout column = new LinearLayout(this);
+            column.setOrientation(LinearLayout.VERTICAL);
+            column.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            column.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+            TextView amt = Ui.tv(this, exp[i] > 0 ? String.valueOf(exp[i] / 100) : "", 9, Ui.HINT, false);
+            amt.setGravity(Gravity.CENTER);
+            column.addView(amt);
+
+            View bar = new View(this);
+            bar.setBackground(Ui.round(this, exp[i] > 0 ? Ui.ACC : Ui.CARD2, 3));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(18), 0,
+                    Math.max(0.001f, (float) exp[i] / (float) max));
+            blp.topMargin = dp(2);
+            column.addView(bar, blp);
+
+            TextView lbl = Ui.tv(this, wd[i], 9, Ui.HINT, false);
+            lbl.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams llp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            llp.topMargin = dp(3);
+            column.addView(lbl, llp);
+            chart.addView(column);
+        }
+        LinearLayout.LayoutParams clp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT, dp(120));
+        card.addView(chart, clp);
     }
 
     /** 本周每一天 */
@@ -987,7 +1163,7 @@ public class MainActivity extends Activity {
                         showBudgetDialog();
                     }
                 }));
-        TextView budHint = Ui.tv(this, "当月支出超过预算时，会收到一条本地提醒", 11, Ui.HINT, false);
+        TextView budHint = Ui.tv(this, "当月净支出（支出 − 收入）超过预算时，会收到一条本地提醒", 11, Ui.HINT, false);
         Ui.pad(budHint, this, 16, 0, 16, 12);
         bud.addView(budHint);
         col.addView(bud);
@@ -1038,7 +1214,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.0.6 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.1.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1295,6 +1471,13 @@ public class MainActivity extends Activity {
                         // 另外要按「同秒+同额+同方向」拦一次：通知已经自动记过的账，
                         // 账单里还会再出现一条，不拦就会变成两笔。
                         if (db.existsExact(t.ts, t.cents, t.kind)) {
+                            dup++;
+                            continue;
+                        }
+                        // 通知已经自动记过的那笔，账单里还会再出现一条：
+                        // 两者时间差几秒到几分钟，按「同额 + 同方向 + 3 分钟内 + 对方来源是自动」拦掉。
+                        if (db.existsOtherSource(t.cents, t.kind,
+                                t.ts - 180000L, t.ts + 180000L, 0)) {
                             dup++;
                             continue;
                         }
