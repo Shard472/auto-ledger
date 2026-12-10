@@ -1114,14 +1114,30 @@ public class MainActivity extends Activity {
                     public void onClick(View v) {
                         openAccessibilitySettings();
                     }
-                }));
-        TextView a11yHint = Ui.tv(this,
+                }));        TextView a11yHint = Ui.tv(this,
                 "开启后，微信 / 支付宝的「支付成功」页会被读一次，抓收款方名称，把通知里缺的商户补上。"
                         + "只在这两个 App 的支付页面读取，内容不出本机。",
                 11, Ui.HINT, false);
         a11yHint.setLineSpacing(dp(3), 1f);
         Ui.pad(a11yHint, this, 16, 10, 16, 12);
         auto.addView(a11yHint);
+
+        auto.addView(Ui.divider(this));
+        final boolean batteryOk = ignoringBatteryOptimizations();
+        auto.addView(settingRow("忽略电池优化",
+                Ui.tv(this, batteryOk ? "已允许" : "未允许", 14, batteryOk ? Ui.INC : Ui.HINT, true),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        requestIgnoreBattery();
+                    }
+                }));
+        TextView batHint = Ui.tv(this,
+                "允许后系统更不容易清掉后台。国产系统还建议在「自启动 / 受保护应用」里放行「小账」。",
+                11, Ui.HINT, false);
+        batHint.setLineSpacing(dp(3), 1f);
+        Ui.pad(batHint, this, 16, 10, 16, 12);
+        auto.addView(batHint);
 
         auto.addView(Ui.divider(this));
         auto.addView(settingRow("最近抓到的通知（" + db.countRaw() + " 条）",
@@ -1232,7 +1248,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.2.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.2.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1312,6 +1328,31 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "在列表里找到「小账」并打开", Toast.LENGTH_LONG).show();
         } catch (Throwable t) {
             Toast.makeText(this, "打不开系统设置，请手动到「设置 → 无障碍」里开启", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** 是否已加入「电池优化」白名单 */
+    private boolean ignoringBatteryOptimizations() {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void requestIgnoreBattery() {
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Throwable t2) {
+                Toast.makeText(this, "打不开电池优化设置，请手动到「设置 → 电池 → 电池优化」里允许",
+                        Toast.LENGTH_LONG).show();
+            }
         }
     }
 
