@@ -72,6 +72,18 @@ public class MainActivity extends Activity {
     /** 当前列表里出现过的日期 key，供「全部收起」使用 */
     private final java.util.List<String> visibleDayKeys = new java.util.ArrayList<String>();
 
+    /** 可折叠区块：body 显隐 + 箭头文字，原地切换不重建视图 */
+    private static final class Fold {
+        LinearLayout body;
+        TextView chev;
+        String key;
+    }
+
+    private final java.util.List<Fold> dayFolds = new java.util.ArrayList<Fold>();
+    private final java.util.List<Fold> statFolds = new java.util.ArrayList<Fold>();
+    private TextView foldAllBtn;
+    private TextView statFoldAllBtn;
+
     private static final String[] TAB_NAMES = {"账单", "统计", "设置"};
 
     private static final int REQ_EXPORT = 101;
@@ -308,17 +320,22 @@ public class MainActivity extends Activity {
             }
         });
 
-        TextView fold = Ui.tv(this, listCollapsedAll ? "展开全部" : "收起全部", 11, Ui.ACC, false);
-        fold.setGravity(Gravity.CENTER);
-        Ui.pad(fold, this, 8, 6, 2, 6);
-        fold.setOnClickListener(new View.OnClickListener() {
+        foldAllBtn = Ui.tv(this, listCollapsedAll ? "展开全部" : "收起全部", 11, Ui.ACC, false);
+        foldAllBtn.setGravity(Gravity.CENTER);
+        Ui.pad(foldAllBtn, this, 8, 6, 2, 6);
+        foldAllBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 listCollapsedAll = !listCollapsedAll;
-                if (!listCollapsedAll) collapsedDays.clear();
-                renderKeepScroll();
+                if (listCollapsedAll) {
+                    for (Fold f : dayFolds) collapsedDays.add(f.key);
+                } else {
+                    collapsedDays.clear();
+                }
+                applyDayFolds();
             }
         });
+        TextView fold = foldAllBtn;
 
         row.addView(prev);
         row.addView(label);
@@ -329,8 +346,7 @@ public class MainActivity extends Activity {
     }
 
     /** 记住滚动位置；重绘时若设置了 pendingScrollY 就还原回去 */
-    private void attachScrollMemory(final ScrollView sv) {
-        sv.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+    private void attachScrollMemory(final ScrollView sv) {        sv.setOnScrollChangeListener(new View.OnScrollChangeListener() {
             @Override
             public void onScrollChange(View v, int x, int y, int oldX, int oldY) {
                 lastScrollY = y;
@@ -432,12 +448,13 @@ public class MainActivity extends Activity {
         visibleDayKeys.clear();
         visibleDayKeys.addAll(keyToLabel.keySet());
 
+        dayFolds.clear();
         String lastKey = null;
         LinearLayout card = null;
+        LinearLayout body = null;
         boolean firstInGroup = true;
         for (final Txn t : list) {
             String k = weekly ? weekKey(t.ts) : dayKey(t.ts);
-            boolean folded = listCollapsedAll || collapsedDays.contains(k);
             if (!k.equals(lastKey)) {
                 if (card != null) col.addView(card);
                 card = new LinearLayout(this);
@@ -447,13 +464,38 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT);
                 clp.bottomMargin = dp(12);
                 card.setLayoutParams(clp);
-                card.addView(dayHeader(k, keyToLabel.get(k), sums.get(k), folded));
+
+                final boolean folded = listCollapsedAll || collapsedDays.contains(k);
+                final Fold fold = new Fold();
+                fold.key = k;
+                View header = groupHeader(keyToLabel.get(k), sums.get(k), folded);
+                fold.chev = (TextView) header.getTag();
+                body = new LinearLayout(this);
+                body.setOrientation(LinearLayout.VERTICAL);
+                body.setVisibility(folded ? View.GONE : View.VISIBLE);
+                fold.body = body;
+                dayFolds.add(fold);
+
+                header.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        boolean visible = fold.body.getVisibility() == View.VISIBLE;
+                        fold.body.setVisibility(visible ? View.GONE : View.VISIBLE);
+                        setGroupChev(fold.chev, !visible);
+                        if (visible) collapsedDays.add(fold.key);
+                        else collapsedDays.remove(fold.key);
+                        listCollapsedAll = false;
+                        if (foldAllBtn != null) foldAllBtn.setText("收起全部");
+                    }
+                });
+
+                card.addView(header);
+                card.addView(body);
                 lastKey = k;
                 firstInGroup = true;
             }
-            if (folded) continue;
-            if (!firstInGroup) card.addView(Ui.divider(this));
-            card.addView(txnRow(t));
+            if (!firstInGroup) body.addView(Ui.divider(this));
+            body.addView(txnRow(t));
             firstInGroup = false;
         }
         if (card != null) col.addView(card);
@@ -502,13 +544,15 @@ public class MainActivity extends Activity {
         return md(ws) + " - " + md(we) + (current ? " · 本周" : "");
     }
 
-    private View dayHeader(final String key, String label, long[] sums, boolean folded) {
+    /** 分组头：箭头文字挂在 tag 上，折叠时原地改字 */
+    private View groupHeader(String label, long[] sums, boolean folded) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         Ui.pad(row, this, 14, 11, 14, 11);
 
         TextView l = Ui.tv(this, (folded ? "▸ " : "▾ ") + label, 12, Ui.SUB, false);
+        l.setTag(label);
         l.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         StringBuilder sb = new StringBuilder();
@@ -520,25 +564,23 @@ public class MainActivity extends Activity {
         TextView r = Ui.tv(this, sb.toString(), 12, Ui.HINT, false);
         row.addView(l);
         row.addView(r);
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (listCollapsedAll) {
-                    // 从「全部收起」切到「只看这一天」
-                    listCollapsedAll = false;
-                    collapsedDays.clear();
-                    for (String k2 : visibleDayKeys) {
-                        if (!k2.equals(key)) collapsedDays.add(k2);
-                    }
-                } else if (collapsedDays.contains(key)) {
-                    collapsedDays.remove(key);
-                } else {
-                    collapsedDays.add(key);
-                }
-                renderKeepScroll();
-            }
-        });
+        row.setTag(l);
         return row;
+    }
+
+    private static void setGroupChev(TextView labelView, boolean open) {
+        Object tag = labelView.getTag();
+        labelView.setText((open ? "▾ " : "▸ ") + (tag == null ? "" : tag.toString()));
+    }
+
+    /** 一次性把所有分组的显隐刷成当前状态（不重建视图） */
+    private void applyDayFolds() {
+        for (Fold f : dayFolds) {
+            boolean folded = listCollapsedAll || collapsedDays.contains(f.key);
+            f.body.setVisibility(folded ? View.GONE : View.VISIBLE);
+            setGroupChev(f.chev, !folded);
+        }
+        if (foldAllBtn != null) foldAllBtn.setText(listCollapsedAll ? "展开全部" : "收起全部");
     }
 
     private View txnRow(final Txn t) {
@@ -671,6 +713,7 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         Ui.pad(col, this, 16, 0, 16, 40);
 
+        statFolds.clear();
         // 周期切换：本月 / 本周 + 全部收起
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -700,22 +743,14 @@ public class MainActivity extends Activity {
         View spacer = new View(this);
         spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
         bar.addView(spacer);
-        TextView foldAll = Ui.tv(this, statsAllCollapsed() ? "展开全部" : "收起全部", 11, Ui.ACC, false);
-        foldAll.setOnClickListener(new View.OnClickListener() {
+        statFoldAllBtn = Ui.tv(this, statsAllCollapsed() ? "展开全部" : "收起全部", 11, Ui.ACC, false);
+        statFoldAllBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (statsAllCollapsed()) {
-                    collapsedStats.clear();
-                } else {
-                    collapsedStats.add("cats");
-                    collapsedStats.add("trend");
-                    collapsedStats.add("daily");
-                    collapsedStats.add("inc");
-                }
-                renderKeepScroll();
+                applyStatFolds(!statsAllCollapsed());
             }
         });
-        bar.addView(foldAll);
+        bar.addView(statFoldAllBtn);
         col.addView(bar);
 
         if (statsPeriod == 0) col.addView(monthBar());
@@ -750,51 +785,39 @@ public class MainActivity extends Activity {
         col.addView(top);
 
         List<Object[]> cats = db.categoryTotals(from, to, 0);
-        LinearLayout catCard = statCard("cats", "支出分类");
-        if (!collapsedStats.contains("cats")) {
-            if (cats.isEmpty()) {
-                TextView e = Ui.tv(this, "这段时间还没有支出记录", 13, Ui.HINT, false);
-                Ui.pad(e, this, 16, 6, 16, 18);
-                catCard.addView(e);
-            } else {
-                long max = 1;
-                for (Object[] o : cats) max = Math.max(max, ((Long) o[1]).longValue());
-                for (Object[] o : cats) {
-                    catCard.addView(catRow((String) o[0], ((Long) o[1]).longValue(), max, s[0]));
-                }
-                addBottomPad(catCard);
+        LinearLayout catsBody = statCardTo(col, "cats", "支出分类");
+        if (cats.isEmpty()) {
+            TextView e = Ui.tv(this, "这段时间还没有支出记录", 13, Ui.HINT, false);
+            Ui.pad(e, this, 16, 6, 16, 18);
+            catsBody.addView(e);
+        } else {
+            long max = 1;
+            for (Object[] o : cats) max = Math.max(max, ((Long) o[1]).longValue());
+            for (Object[] o : cats) {
+                catsBody.addView(catRow((String) o[0], ((Long) o[1]).longValue(), max, s[0]));
             }
+            addBottomPad(catsBody);
         }
-        col.addView(catCard);
 
         if (statsPeriod == 0) {
-            LinearLayout wk = statCard("trend", "每周支出分类");
-            if (!collapsedStats.contains("trend")) {
-                buildWeeklyRows(wk, from, to);
-                addBottomPad(wk);
-            }
-            col.addView(wk);
+            LinearLayout wkBody = statCardTo(col, "trend", "每周支出分类");
+            buildWeeklyRows(wkBody, from, to);
+            addBottomPad(wkBody);
         } else {
-            LinearLayout dy = statCard("daily", "每日明细");
-            if (!collapsedStats.contains("daily")) {
-                buildDailyRows(dy, from, to);
-                addBottomPad(dy);
-            }
-            col.addView(dy);
+            LinearLayout dyBody = statCardTo(col, "daily", "每日明细");
+            buildDailyRows(dyBody, from, to);
+            addBottomPad(dyBody);
         }
 
         List<Object[]> incomes = db.categoryTotals(from, to, 1);
         if (!incomes.isEmpty()) {
-            LinearLayout inc = statCard("inc", "收入来源");
-            if (!collapsedStats.contains("inc")) {
-                long imax = 1;
-                for (Object[] o : incomes) imax = Math.max(imax, ((Long) o[1]).longValue());
-                for (Object[] o : incomes) {
-                    inc.addView(catRow((String) o[0], ((Long) o[1]).longValue(), imax, s[1]));
-                }
-                addBottomPad(inc);
+            LinearLayout incBody = statCardTo(col, "inc", "收入来源");
+            long imax = 1;
+            for (Object[] o : incomes) imax = Math.max(imax, ((Long) o[1]).longValue());
+            for (Object[] o : incomes) {
+                incBody.addView(catRow((String) o[0], ((Long) o[1]).longValue(), imax, s[1]));
             }
-            col.addView(inc);
+            addBottomPad(incBody);
         }
 
         sv.addView(col);
@@ -807,8 +830,8 @@ public class MainActivity extends Activity {
                 && collapsedStats.contains("daily") && collapsedStats.contains("inc");
     }
 
-    /** 带折叠箭头的卡片；点标题行收起/展开 */
-    private LinearLayout statCard(final String key, String title) {
+    /** 可折叠卡片：返回内容容器，点标题行原地显隐（不重绘整个页面） */
+    private LinearLayout statCardTo(LinearLayout col, final String key, String title) {
         LinearLayout card = card();
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
@@ -816,20 +839,52 @@ public class MainActivity extends Activity {
         Ui.pad(head, this, 16, 12, 16, 4);
         TextView t = Ui.tv(this, title, 12, Ui.SUB, false);
         t.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        boolean folded = collapsedStats.contains(key);
-        TextView chev = Ui.tv(this, folded ? "▸" : "▾", 12, Ui.HINT, false);
+
+        final boolean folded = collapsedStats.contains(key);
+        final TextView chev = Ui.tv(this, folded ? "▸" : "▾", 12, Ui.HINT, false);
+        final LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setVisibility(folded ? View.GONE : View.VISIBLE);
+
         head.addView(t);
         head.addView(chev);
         head.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (collapsedStats.contains(key)) collapsedStats.remove(key);
-                else collapsedStats.add(key);
-                renderKeepScroll();
+                boolean visible = body.getVisibility() == View.VISIBLE;
+                body.setVisibility(visible ? View.GONE : View.VISIBLE);
+                chev.setText(visible ? "▸" : "▾");
+                if (visible) collapsedStats.add(key);
+                else collapsedStats.remove(key);
+                if (statFoldAllBtn != null) {
+                    statFoldAllBtn.setText(statsAllCollapsed() ? "展开全部" : "收起全部");
+                }
             }
         });
+
         card.addView(head);
-        return card;
+        card.addView(body);
+        col.addView(card);
+
+        Fold fold = new Fold();
+        fold.key = key;
+        fold.body = body;
+        fold.chev = chev;
+        statFolds.add(fold);
+        return body;
+    }
+
+    /** 一次性把所有统计卡片显隐刷成目标状态（不重建视图） */
+    private void applyStatFolds(boolean collapse) {
+        for (Fold f : statFolds) {
+            f.body.setVisibility(collapse ? View.GONE : View.VISIBLE);
+            f.chev.setText(collapse ? "▸" : "▾");
+            if (collapse) collapsedStats.add(f.key);
+            else collapsedStats.remove(f.key);
+        }
+        if (statFoldAllBtn != null) {
+            statFoldAllBtn.setText(collapse ? "展开全部" : "收起全部");
+        }
     }
 
     private void addBottomPad(LinearLayout card) {
@@ -838,7 +893,7 @@ public class MainActivity extends Activity {
         card.addView(pad);
     }
 
-    /** 本月各周：点一行展开该周的每日柱状图 */
+    /** 本月各周：点一行原地展开该周的支出分类 */
     private void buildWeeklyRows(LinearLayout card, long from, long to) {
         long ws = weekStartOf(from);
         if (ws < from) ws = from;
@@ -848,11 +903,26 @@ public class MainActivity extends Activity {
             long we = Math.min(ws + 7L * 86400000L, to);
             long[] w = db.sums(ws, we);
             if (w[0] == 0 && w[1] == 0) continue;
-            String key = "wk" + ws;
-            boolean open = expandedWeeks.contains(key);
-            card.addView(weekRow(key, "第" + idx + "周", md(ws) + " - " + md(we - 1),
-                    w[0], w[1], open));
-            if (open) buildWeekCategories(card, ws, we);
+            final String key = "wk" + ws;
+            final boolean open = expandedWeeks.contains(key);
+            LinearLayout row = weekRow("第" + idx + "周", md(ws) + " - " + md(we - 1), w[0], w[1], open);
+            final LinearLayout body = new LinearLayout(this);
+            body.setOrientation(LinearLayout.VERTICAL);
+            buildWeekCategories(body, ws, we);
+            body.setVisibility(open ? View.VISIBLE : View.GONE);
+            final TextView chev = (TextView) row.getTag();
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    boolean visible = body.getVisibility() == View.VISIBLE;
+                    body.setVisibility(visible ? View.GONE : View.VISIBLE);
+                    setGroupChev(chev, !visible);
+                    if (visible) expandedWeeks.remove(key);
+                    else expandedWeeks.add(key);
+                }
+            });
+            card.addView(row);
+            card.addView(body);
             any = true;
         }
         if (!any) {
@@ -862,8 +932,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private View weekRow(final String key, String label, String sub, long exp, long inc,
-                         boolean open) {
+    private LinearLayout weekRow(String label, String sub, long exp, long inc, boolean open) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -872,8 +941,11 @@ public class MainActivity extends Activity {
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        left.addView(Ui.tv(this, (open ? "▾ " : "▸ ") + label, 13, Ui.TEXT, false));
+        TextView lab = Ui.tv(this, (open ? "▾ " : "▸ ") + label, 13, Ui.TEXT, false);
+        lab.setTag(label);
+        left.addView(lab);
         left.addView(Ui.tv(this, sub, 10, Ui.HINT, false));
+        row.setTag(lab);
 
         row.addView(left);
         if (exp > 0) {
@@ -887,14 +959,6 @@ public class MainActivity extends Activity {
         if (exp <= 0 && inc <= 0) {
             row.addView(Ui.tv(this, "—", 13, Ui.HINT, false));
         }
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (expandedWeeks.contains(key)) expandedWeeks.remove(key);
-                else expandedWeeks.add(key);
-                renderKeepScroll();
-            }
-        });
         return row;
     }
 
@@ -1213,7 +1277,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.3.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.3.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1610,10 +1674,13 @@ public class MainActivity extends Activity {
 
         root.addView(Ui.tv(this, existing == null ? "记一笔" : "编辑账目", 17, Ui.TEXT, true));
 
-        // 分类网格：跟着「支出/收入」切换内容，所以先建好
-        final GridLayout grid = new GridLayout(this);
-        grid.setColumnCount(4);
-        final java.util.List<TextView> chipList = new java.util.ArrayList<TextView>();
+        // 两套分类网格都建好，切换时只显隐，避免重建导致闪烁
+        final GridLayout gridExp = new GridLayout(this);
+        gridExp.setColumnCount(4);
+        final GridLayout gridInc = new GridLayout(this);
+        gridInc.setColumnCount(4);
+        final java.util.List<TextView> chipsExp = new java.util.ArrayList<TextView>();
+        final java.util.List<TextView> chipsInc = new java.util.ArrayList<TextView>();
 
         // 类型
         final TextView[] kindBtn = new TextView[2];
@@ -1642,7 +1709,7 @@ public class MainActivity extends Activity {
                         kindBtn[j].setBackground(on ? Ui.round(MainActivity.this, Ui.CARD2, 12)
                                 : Ui.stroke(MainActivity.this, 0x00000000, Ui.LINE, 12));
                     }
-                    fillChips(grid, chipList, k, category);
+                    applyChipKind(gridExp, gridInc, chipsExp, chipsInc, k, category);
                 }
             });
             kindBtn[i] = b;
@@ -1672,11 +1739,17 @@ public class MainActivity extends Activity {
         clp.topMargin = dp(16);
         root.addView(catLabel, clp);
 
-        LinearLayout.LayoutParams glp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams glp1 = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        glp.topMargin = dp(8);
-        fillChips(grid, chipList, kind[0], category);
-        root.addView(grid, glp);
+        glp1.topMargin = dp(8);
+        LinearLayout.LayoutParams glp2 = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        glp2.topMargin = dp(8);
+        fillChips(gridExp, chipsExp, Rules.categoriesFor(0), category);
+        fillChips(gridInc, chipsInc, Rules.categoriesFor(1), category);
+        root.addView(gridExp, glp1);
+        root.addView(gridInc, glp2);
+        applyChipKind(gridExp, gridInc, chipsExp, chipsInc, kind[0], category);
 
         // 备注
         final EditText note = new EditText(this);
@@ -1796,19 +1869,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 按当前收支类型重建分类 chips；沿用已选分类，不在新列表里就取默认值 */
-    private void fillChips(GridLayout grid, java.util.List<TextView> chips, int kind, String[] category) {
+    /** 把一套分类填进网格 */
+    private void fillChips(GridLayout grid, java.util.List<TextView> chips, String[] names, final String[] category) {
         grid.removeAllViews();
         chips.clear();
-        String[] names = Rules.categoriesFor(kind);
-        boolean kept = false;
-        for (String n : names) {
-            if (n.equals(category[0])) kept = true;
-        }
-        if (!kept) {
-            // 收入默认「收入」，支出默认第一项（餐饮）
-            category[0] = kind == 1 ? "收入" : names[0];
-        }
         for (int i = 0; i < names.length; i++) {
             final String name = names[i];
             TextView chip = Ui.tv(this, name, 12, Ui.SUB, false);
@@ -1831,6 +1895,24 @@ public class MainActivity extends Activity {
             grid.addView(chip);
         }
         restyleChips(chips, category[0]);
+    }
+
+    /** 切换收支类型：只换网格显隐，不重建 */
+    private void applyChipKind(GridLayout gridExp, GridLayout gridInc,
+                               java.util.List<TextView> chipsExp, java.util.List<TextView> chipsInc,
+                               int kind, String[] category) {
+        String[] names = Rules.categoriesFor(kind);
+        boolean kept = false;
+        for (String n : names) {
+            if (n.equals(category[0])) kept = true;
+        }
+        if (!kept) {
+            // 收入默认「收入」，支出默认第一项（餐饮）
+            category[0] = kind == 1 ? "收入" : names[0];
+        }
+        gridExp.setVisibility(kind == 0 ? View.VISIBLE : View.GONE);
+        gridInc.setVisibility(kind == 1 ? View.VISIBLE : View.GONE);
+        restyleChips(kind == 0 ? chipsExp : chipsInc, category[0]);
     }
 
     private void restyleChips(java.util.List<TextView> chips, String selected) {
