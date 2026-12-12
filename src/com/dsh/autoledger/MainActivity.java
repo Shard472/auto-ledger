@@ -652,11 +652,17 @@ public class MainActivity extends Activity {
 
         LinearLayout statRow = new LinearLayout(this);
         statRow.setOrientation(LinearLayout.HORIZONTAL);
+        statRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams slp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         slp.topMargin = dp(10);
         TextView inc = Ui.tv(this, "收入 ¥" + Ui.money(s[1]), 12, Ui.INC, false);
         inc.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        long balance = s[1] - s[0];
+        TextView bal = Ui.tv(this, "结余 " + (balance < 0 ? "-¥" : "¥") + Ui.money(balance),
+                12, Ui.TEXT, false);
+        statRow.addView(inc);
+        statRow.addView(bal);
         long budget = budgetCents();
         long net = s[0] - s[1];              // 净支出 = 支出 − 收入
         boolean over = budget > 0 && net > budget;
@@ -673,12 +679,14 @@ public class MainActivity extends Activity {
             budColor = Ui.HINT;
         }
         TextView bud = Ui.tv(this, budText, 12, budColor, false);
-        statRow.addView(inc);
-        statRow.addView(bud);
+        LinearLayout.LayoutParams blp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(6);
 
         card.addView(label);
         card.addView(amount, alp);
         card.addView(statRow, slp);
+        card.addView(bud, blp);
 
         if (budget > 0) {
             LinearLayout track = new LinearLayout(this);
@@ -1268,6 +1276,14 @@ public class MainActivity extends Activity {
                     }
                 }));
         data.addView(Ui.divider(this));
+        data.addView(settingRow("合并重复记录",
+                Ui.tv(this, "执行 ›", 13, Ui.ACC, false), new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        confirmMergeDup();
+                    }
+                }));
+        data.addView(Ui.divider(this));
         data.addView(settingRow("清空全部数据", Ui.tv(this, "清空", 13, Ui.EXP, false),
                 new View.OnClickListener() {
                     @Override
@@ -1277,7 +1293,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.3.2 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.3.3 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1620,6 +1636,24 @@ public class MainActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    private void confirmMergeDup() {
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("合并重复记录")
+                .setMessage("通知和读屏可能把同一笔各记一次。这里把「读屏记的那条」并进另一条（同金额、同方向、3 分钟内），保留商户和分类，只删读屏重复的那条 —— 不会动两份账单里本来就存在的真实同额交易。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("开始", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        int n = db.mergeScreenDuplicates(180000L);
+                        renderTab();
+                        Toast.makeText(MainActivity.this,
+                                n == 0 ? "没有发现读屏产生的重复记录" : ("已合并 " + n + " 条重复记录"),
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+        styledDialog(b);
     }
 
     private void confirmReclassify() {

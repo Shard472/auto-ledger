@@ -133,9 +133,9 @@ public class LedgerService extends NotificationListenerService {
         t.source = 0;
         t.raw = title + " | " + body;
 
-        long id = db.insert(t, fp);
+        long id = db.insertAuto(t, fp, DEDUP_WINDOW_MS);
         if (id < 0) {
-            db.logRaw(ts, pkg, title, body.toString(), true, "重复通知，已跳过");
+            db.logRaw(ts, pkg, title, body.toString(), true, "重复（同额同向已有记录），已跳过");
             return;
         }
 
