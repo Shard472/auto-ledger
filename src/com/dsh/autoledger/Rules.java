@@ -28,10 +28,20 @@ public final class Rules {
     /** 弱信号：词本身方向不明确，但足以说明这是一条支付类通知 */
     private static final String[] WEAK = {"支付", "付款", "转账", "汇款"};
 
-    /** 明显不是记账通知的内容，直接丢弃 */
+    /** 明显不是记账通知的内容，直接丢弃（仅在没有强支付动词时才生效） */
     private static final String[] NOISE = {
             "验证码", "登录", "版本更新", "升级提醒", "优惠券", "活动", "领券", "抽奖",
             "红包封面", "投票", "问卷", "广告", "推荐", "限时", "折扣", "降价", "账单已出", "还款提醒"
+    };
+
+    /** 失败/取消类：不是有效交易 */
+    private static final String[] FAIL_WORDS = {
+            "失败", "未成功", "交易关闭", "已关闭", "已取消", "已撤销"
+    };
+
+    /** 金额前面出现这些词，说明是余额/额度/优惠，不是本次交易金额 */
+    private static final String[] AMT_EXCLUDE = {
+            "余额", "剩余", "可用", "额度", "优惠", "立减", "积分", "红包", "累计", "原价"
     };
 
     private static final String[][] CATEGORY_WORDS = {
@@ -120,21 +130,33 @@ public final class Rules {
         }
     }
 
-    /** 从文本里找第一个金额，返回分；找不到返回 -1。 */
+    /** 从文本里找本次交易金额，返回分；找不到返回 -1。 */
     public static long findCents(String text) {
         if (text == null) return -1;
-        Matcher m = AMT_YEN.matcher(text);
-        if (m.find()) {
-            long c = toCents(m.group(1));
-            if (c > 0) return c;
-        }
-        m = AMT_YUAN.matcher(text);
-        if (m.find()) {
-            long c = toCents(m.group(1));
-            if (c > 0) return c;
-        }
-        m = AMT_BARE.matcher(text);
-        if (m.find()) {
+        // 优先「xx元」的写法，避免「消费17.23元，余额¥826.51」抓成余额
+        long c = firstUsable(AMT_YUAN, text);
+        if (c > 0) return c;
+        c = firstUsable(AMT_YEN, text);
+        if (c > 0) return c;
+        c = firstUsable(AMT_BARE, text);
+        return c > 0 ? c : -1;
+    }
+
+    /** 按出现顺序取第一个「不是余额/优惠」的金额 */
+    private static long firstUsable(Pattern p, String text) {
+        Matcher m = p.matcher(text);
+        int guard = 0;
+        while (m.find() && guard++ < 30) {
+            int from = Math.max(0, m.start() - 8);
+            String before = text.substring(from, m.start());
+            boolean excluded = false;
+            for (String w : AMT_EXCLUDE) {
+                if (before.contains(w)) {
+                    excluded = true;
+                    break;
+                }
+            }
+            if (excluded) continue;
             long c = toCents(m.group(1));
             if (c > 0) return c;
         }
@@ -145,11 +167,12 @@ public final class Rules {
 
     public static int guessKind(String text) {
         if (text == null) return 0;
-        // 先看强支出（「支付成功」「消费」「扣款」…），再看强收入（「到账」「收款」…）
-        for (String w : EXP_STRONG) if (text.contains(w)) return 0;
-        for (String w : INC_STRONG) if (text.contains(w)) return 1;
-        // 「微信支付收款」这类：收款已在上一步判为收入，不会走到这里
-        return 0; // 默认按支出
+        // 收入信号先判：退款/到账会被「消费」这类词抢走，所以放在前面。
+        // 「收款方」「收款人」是商户标签，不是收入，先摘掉。
+        String t = text.replace("收款方", "").replace("收款人", "").replace("收款账户", "");
+        for (String w : INC_STRONG) if (t.contains(w)) return 1;
+        for (String w : EXP_STRONG) if (t.contains(w)) return 0;
+        return 0;
     }
 
     // ---------------- 商户 ----------------
@@ -215,9 +238,23 @@ public final class Rules {
         return false;
     }
 
-    private static boolean hasPaymentVerb(String text) {
+    /** 交易失败 / 已取消的单子不记账 */
+    private static boolean isFailure(String text) {
+        for (String w : FAIL_WORDS) {
+            if (text.contains(w)) return true;
+        }
+        return false;
+    }
+
+    /** 有强方向动词（支付成功/消费/退款/到账…），弱动词不算 */
+    private static boolean hasStrongVerb(String text) {
         for (String w : EXP_STRONG) if (text.contains(w)) return true;
         for (String w : INC_STRONG) if (text.contains(w)) return true;
+        return false;
+    }
+
+    private static boolean hasPaymentVerb(String text) {
+        if (hasStrongVerb(text)) return true;
         for (String w : WEAK) if (text.contains(w)) return true;
         return false;
     }
@@ -232,20 +269,22 @@ public final class Rules {
         if (pkg != null && pkg.startsWith("com.dsh.autoledger")) return null;
         String text = ((title == null ? "" : title) + "\n" + (body == null ? "" : body)).trim();
         if (text.isEmpty()) return null;
-        if (isNoise(text)) return null;
+        // 失败/取消优先：不能被「金额 + 支付」骗过去
+        if (isFailure(text)) return null;
+        // 必须真的出现支付/收款动作；只有金额的消息（拼单、余额提醒）一律不算
+        if (!hasPaymentVerb(text)) return null;
+        // 营销类文案只有在没有强动词时才丢弃，避免「支付成功…已用优惠券」被误杀
+        if (isNoise(text) && !hasStrongVerb(text)) return null;
 
         long cents = findCents(text);
         if (cents <= 0) return null;
-
-        boolean knownApp = isKnownPaymentApp(pkg);
-        if (!knownApp && !hasPaymentVerb(text)) return null;
 
         Result r = new Result();
         r.cents = cents;
         r.kind = guessKind(text);
         r.merchant = findMerchant(text);
         r.category = guessCategory(r.merchant, text, r.kind);
-        r.rule = knownApp ? ("app:" + shortPkg(pkg)) : "keyword";
+        r.rule = isKnownPaymentApp(pkg) ? ("app:" + shortPkg(pkg)) : "keyword";
         return r;
     }
 
@@ -281,9 +320,8 @@ public final class Rules {
         return i < 0 ? pkg : pkg.substring(i + 1);
     }
 
-    /** 同一条通知重复投递时用于去重。 */
+    /** 同一条通知重复投递时用于去重。用完整时间戳，避免「同一分钟内两笔同额」被误判成重复。 */
     public static String fingerprint(String pkg, long ts, long cents, int kind) {
-        long minute = ts / 60000L;
-        return (pkg == null ? "" : pkg) + "|" + minute + "|" + cents + "|" + kind;
+        return (pkg == null ? "" : pkg) + "|" + ts + "|" + cents + "|" + kind;
     }
 }

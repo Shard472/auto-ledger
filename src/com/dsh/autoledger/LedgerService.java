@@ -113,9 +113,7 @@ public class LedgerService extends NotificationListenerService {
         }
 
         Rules.Result r = Rules.parse(pkg, title, body.toString());
-        android.util.Log.d("AutoLedger", "posted pkg=" + pkg + " title=" + title
-                + " body=" + body.toString().replace('\n', '|')
-                + " -> " + (r == null ? "no-match" : ("cents=" + r.cents + " kind=" + r.kind)));
+        android.util.Log.d("AutoLedger", "posted pkg=" + pkg + " len=" + body.length());
         if (r == null) {
             // 只把"可能相关"的通知写进日志，方便校准规则，不污染存储
             if (looksRelevant(title, body.toString())) {
@@ -128,10 +126,19 @@ public class LedgerService extends NotificationListenerService {
         r.category = db.resolveCategory(r.merchant, r.category);
 
         // 1) 跨应用去重（微信 + 银行可能对同一笔各推一条）
-        if (prefs.getBoolean(K_DEDUP, true)
-                && db.existsNearby(r.cents, r.kind, ts - DEDUP_WINDOW_MS, ts + DEDUP_WINDOW_MS)) {
-            db.logRaw(ts, pkg, title, body.toString(), true, "疑似重复，已跳过");
-            return;
+        //    但两笔同额同向、商户不同的消费是真实存在的，能不能判重要看商户：
+        //    只有「有一方没有商户」或「商户相同」才当成同一笔。
+        if (prefs.getBoolean(K_DEDUP, true)) {
+            Txn near = db.findNearbyTxn(r.cents, r.kind, ts - DEDUP_WINDOW_MS, ts + DEDUP_WINDOW_MS);
+            if (near != null) {
+                String a = near.merchant == null ? "" : near.merchant;
+                String b = r.merchant == null ? "" : r.merchant;
+                boolean sameMerchant = a.isEmpty() || b.isEmpty() || a.equals(b);
+                if (sameMerchant) {
+                    db.logRaw(ts, pkg, title, body.toString(), true, "疑似重复，已跳过");
+                    return;
+                }
+            }
         }
 
         // 2) 账单里已经导入过同一笔（导入后通知才到），不再重复记

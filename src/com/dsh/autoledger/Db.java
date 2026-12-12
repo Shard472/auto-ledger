@@ -257,6 +257,24 @@ public class Db extends SQLiteOpenHelper {
         return yes;
     }
 
+    /** 找时间窗内任意一条同额同向记录（优先带商户的），没有返回 null。 */
+    public Txn findNearbyTxn(long cents, int kind, long fromTs, long toTs) {
+        Txn t = null;
+        try {
+            Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT * FROM txn WHERE cents=? AND kind=? AND ts>=? AND ts<=? "
+                            + "ORDER BY (merchant<>'') DESC, ABS(ts-?) ASC LIMIT 1",
+                    new String[]{String.valueOf(cents), String.valueOf(kind),
+                            String.valueOf(fromTs), String.valueOf(toTs),
+                            String.valueOf((fromTs + toTs) / 2)});
+            if (c.moveToFirst()) t = read(c);
+            c.close();
+        } catch (Throwable e) {
+            android.util.Log.e("AutoLedger", "findNearbyTxn failed: " + e, e);
+        }
+        return t;
+    }
+
     /** 找时间窗内任意一条同额同向记录（优先带商户的），返回 id；没有返回 -1。 */
     public long findNearbyAny(long cents, int kind, long fromTs, long toTs) {
         long id = -1;

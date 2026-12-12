@@ -107,6 +107,21 @@ public class RulesTest {
         check("理财收益", Rules.guessCategory("余额宝", "收益", 1), "理财");
         check("转账", Rules.guessCategory("李四", "转账", 1), "转账");
         check("收入兜底", Rules.guessCategory("", "一笔款项", 1), "收入");
+        System.out.println("\n== 反向用例（来自缺陷报告）");
+        Rules.Result n1 = Rules.parse("com.tencent.mm", "消息", "今晚拼单每人17.23元");
+        check("无支付动作不算账", n1, null);
+        Rules.Result n2 = Rules.parse("com.tencent.mm", "消息", "支付失败，金额17.23元");
+        check("支付失败不算账", n2, null);
+        Rules.Result n3 = Rules.parse("com.tencent.mm", "消息", "消费退款17.23元已到账");
+        check("退款金额", n3 == null ? null : n3.cents, 1723L);
+        check("退款方向=收入", n3 == null ? null : n3.kind, 1);
+        Rules.Result n4 = Rules.parse("com.tencent.mm", "消息", "消费17.23元，余额¥826.51");
+        check("金额取交易额不取余额", n4 == null ? null : n4.cents, 1723L);
+        Rules.Result n5 = Rules.parse("com.tencent.mm", "消息", "支付成功17.23元，已使用优惠券");
+        check("优惠券不误杀支付成功", n5 == null ? null : n5.cents, 1723L);
+        String fpX = Rules.fingerprint("com.tencent.mm", 1000000L, 1723L, 0);
+        String fpY = Rules.fingerprint("com.tencent.mm", 1030000L, 1723L, 0);
+        check("同分钟同额指纹不同", fpX.equals(fpY), false);
         System.out.println("\n== 噪声过滤");
         expectNull("验证码", Rules.parse("com.tencent.mm", "微信", "验证码 123456，请勿泄露"));
         expectNull("活动推广", Rules.parse("com.taobao", "淘宝", "限时活动 ¥9.9 包邮"));
@@ -117,8 +132,8 @@ public class RulesTest {
         String fpA = Rules.fingerprint("com.tencent.mm", 1700000000000L, 1200L, 0);
         String fpB = Rules.fingerprint("com.tencent.mm", 1700000010000L, 1200L, 0);
         String fpC = Rules.fingerprint("com.tencent.mm", 1700000120000L, 1200L, 0);
-        check("同分钟内相同", fpA, fpB);
-        check("跨分钟不同", fpA.equals(fpC), false);
+        check("同一条通知重复投递指纹相同", fpA, Rules.fingerprint("com.tencent.mm", 1700000000000L, 1200L, 0));
+        check("同分钟两笔同额指纹不同", fpA.equals(fpB), false);
 
         System.out.println("\n--------------------------------");
         System.out.println("PASS=" + pass + "  FAIL=" + fail);

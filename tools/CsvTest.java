@@ -98,12 +98,20 @@ public class CsvTest {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         Csv.export(src, bos);
         String out = new String(bos.toByteArray(), Charset.forName("UTF-8"));
-        check("导出含表头", out.contains("日期,时间,类型,分类,商户,备注,金额(元),来源"), true);
+        check("导出含表头", out.contains("日期,时间,类型,分类,商户,备注,金额(元),来源,时间戳(ms)"), true);
         check("导出数据行数", dataRows(out), 4);
         Csv.Parsed back = Csv.parse(new ByteArrayInputStream(bos.toByteArray()));
         check("回读条数", back.items.size(), 4);
         check("回读金额一致", back.items.get(0).cents, src.get(0).cents);
         check("回读时间一致(日期+时间两列)", back.items.get(0).ts, src.get(0).ts);
+        // 导出的毫秒时间戳必须原样回来，否则导回本应用会因秒级截断变成两笔
+        long oldTs = src.get(0).ts;
+        src.get(0).ts = 1700000000123L;
+        ByteArrayOutputStream bos2 = new ByteArrayOutputStream();
+        Csv.export(src, bos2);
+        Csv.Parsed back2 = Csv.parse(new ByteArrayInputStream(bos2.toByteArray()));
+        check("毫秒时间戳往返一致", back2.items.get(0).ts, 1700000000123L);
+        src.get(0).ts = oldTs;
 
         System.out.println("\n== 异常输入");
         Csv.Parsed bad = Csv.parse(new ByteArrayInputStream("hello,world\n1,2\n".getBytes(Charset.forName("UTF-8"))));

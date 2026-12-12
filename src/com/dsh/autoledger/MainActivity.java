@@ -1360,7 +1360,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.4.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.4.2 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1656,6 +1656,8 @@ public class MainActivity extends Activity {
                 int dup = 0;
                 int enriched = 0;
                 String extra = "";
+                // 一次导入里，每条自动记录只能被一行账单配对；否则两笔同额交易会并成一条
+                final java.util.Set<Long> pairedAuto = new java.util.HashSet<Long>();
                 if (p != null && p.error.isEmpty()) {
                     for (Txn t : p.items) {
                         t.category = db.resolveCategory(t.merchant, t.category);
@@ -1672,7 +1674,8 @@ public class MainActivity extends Activity {
                         // 把它补全——自动通知常常没有商户名，只能落「其他」。
                         long existId = db.findOtherSourceId(t.cents, t.kind,
                                 t.ts - 180000L, t.ts + 180000L, 0);
-                        if (existId > 0) {
+                        if (existId > 0 && !pairedAuto.contains(existId)) {
+                            pairedAuto.add(existId);
                             db.enrich(existId, t.merchant,
                                     db.resolveCategory(t.merchant, t.category), t.note, t.srcCat);
                             enriched++;
