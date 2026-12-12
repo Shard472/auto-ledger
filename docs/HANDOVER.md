@@ -9,11 +9,11 @@
 |---|---|
 | 项目 | 安卓自动记账 App「小账」 |
 | 仓库 | https://github.com/Shard472/auto-ledger （公开，MIT） |
-| 版本 | **1.3.2**（versionCode 16） |
+| 版本 | **1.3.3**（versionCode 17） |
 | 最新提交 | `8a9a11d` |
-| Release | `v1.3.2` 已发布，附件 `app-release.apk` 91,324 字节，SHA-256 `98772550…A4FF1746` |
+| Release | `v1.3.2` 已发布（1.3.3 待发），APK 91,321 字节，SHA-256 `A29C21E0…289CB891` |
 | 代码量 | 11 个源文件 / 3,923 行 Java；4 个测试文件 / 406 行 |
-| 测试 | 119 条断言全过（Rules 52 / CSV 29 / Excel 23 / 读屏 15） |
+| 测试 | 121 条断言全过（Rules 54 / CSV 29 / Excel 23 / 读屏 15） |
 | 打包 | 纯 Java，**不用 Gradle**，脚本直接调 Android SDK 工具链 |
 
 ## 1. 硬约束（不要擅自改）
@@ -116,7 +116,7 @@ javac -encoding UTF-8 -d E:\t4 src\com\dsh\autoledger\Rules.java src\com\dsh\aut
 java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
 ```
 
-当前基线：**Rules 52 / CSV 29 / Excel 23 / 读屏 15 = 119 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
+当前基线：**Rules 54 / CSV 29 / Excel 23 / 读屏 15 = 121 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
 
 ## 5. 运行与手工验收
 
@@ -187,6 +187,7 @@ $adb='E:\AndroidBuild\sdk\platform-tools\adb.exe'
 | 同 App 指纹 | 包名+分钟+金额+方向 的 `fp` | 同一条通知重复投递 |
 | 跨应用 | 3 分钟内 同额+同向（设置可关） | 微信+银行双通知 |
 | 导入 | 时间+金额+方向+商户 完全一致 | 同一份账单导两次 |
+| 通知 vs 读屏 | 同额同向 ±3 分钟，后到的只补全不新增 | 两个服务同时抓同一笔 |
 
 **注意**：导入**不能**用「几分钟内同金额」判重 —— 真实账单里 2 分钟内两笔同额转账很常见（曾误杀 3 笔）。
 

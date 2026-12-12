@@ -84,14 +84,15 @@ public class ScreenReaderService extends AccessibilityService {
 
     private void apply(String pkg, ScreenParser.Hit hit, long now) {
         String merchant = hit.merchant == null ? "" : hit.merchant;
-        String category = db.resolveCategory(merchant, Rules.guessCategory(merchant, "", 0));
+        // 分类要看整页文字：商户名可能只是「××管理有限公司」，食堂/餐饮这些词在页面正文里
+        String category = db.resolveCategory(merchant,
+                Rules.guessCategory(merchant, hit.page, 0));
 
-        long matchId = merchant.isEmpty() ? -1
-                : db.findOtherSourceId(hit.cents, 0,
-                now - MATCH_WINDOW_MS, now + MATCH_WINDOW_MS, 0);
+        long matchId = db.findNearbyAny(hit.cents, 0,
+                now - MATCH_WINDOW_MS, now + MATCH_WINDOW_MS);
 
         if (matchId > 0) {
-            // 通知刚记下那笔（没有商户名），用读屏结果补全
+            // 通知（或另一条读屏）已经记下这笔，用读屏结果补全，绝不重复插入
             db.enrich(matchId, merchant, category, "", "");
             db.logRaw(now, pkg, "读屏补全", brief(hit.page), true,
                     "screen: " + merchant + " / " + hit.cents);
@@ -104,7 +105,7 @@ public class ScreenReaderService extends AccessibilityService {
             t.merchant = merchant;
             t.source = 0;
             t.raw = "screen: " + brief(hit.page);
-            long id = db.insert(t, "screen|" + now + "|" + hit.cents);
+            long id = db.insertScreen(t, "screen|" + now + "|" + hit.cents, MATCH_WINDOW_MS);
             if (id > 0) {
                 db.logRaw(now, pkg, "读屏记账", brief(hit.page), true,
                         "screen: " + merchant + " / " + hit.cents);

@@ -71,9 +71,16 @@ public class Db extends SQLiteOpenHelper {
 
     // ---------- 写 ----------
 
+    /** 写操作串行化：通知监听和读屏可能同时触发，避免「两边都查不到重复，然后各插一条」 */
+    private static final Object WRITE_LOCK = new Object();
+
     /** 指纹已存在时返回 -1。 */
     public long insert(Txn t, String fp) {
         if (!fp.isEmpty() && existsFp(fp)) return -1;
+        return rawInsert(t, fp);
+    }
+
+    private long rawInsert(Txn t, String fp) {
         android.content.ContentValues cv = new android.content.ContentValues();
         cv.put("ts", t.ts);
         cv.put("cents", t.cents);
@@ -86,6 +93,40 @@ public class Db extends SQLiteOpenHelper {
         cv.put("src_cat", t.srcCat == null ? "" : t.srcCat);
         cv.put("fp", fp);
         return getWritableDatabase().insert("txn", null, cv);
+    }
+
+    /**
+     * 通知捕获用：原子插入。
+     * 指纹重复、或读屏已经先记下同一笔（同额同向 + 时间窗内），都返回 -1。
+     */
+    public long insertAuto(Txn t, String fp, long windowMs) {
+        synchronized (WRITE_LOCK) {
+            if (!fp.isEmpty() && existsFp(fp)) return -1;
+            if (existsScreenRecord(t.cents, t.kind, t.ts - windowMs, t.ts + windowMs)) return -1;
+            // 同一条通知隔一分钟又被系统重投，指纹会变，用正文兜一下
+            if (!t.raw.isEmpty()
+                    && existsSameRaw(t.raw, t.ts - 600000L, t.ts + 600000L)) return -1;
+            return rawInsert(t, fp);
+        }
+    }
+
+    /** 时间窗内是否已有正文完全相同的记录（用于拦同一条通知的重复投递）。 */
+    public boolean existsSameRaw(String raw, long fromTs, long toTs) {
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM txn WHERE raw=? AND ts>=? AND ts<=? LIMIT 1",
+                new String[]{raw, String.valueOf(fromTs), String.valueOf(toTs)});
+        boolean yes = c.moveToFirst();
+        c.close();
+        return yes;
+    }
+
+    /** 读屏用：原子插入。时间窗内已有任何同额同向记录（多半是通知先记的）就返回 -1，交给调用方去补全。 */
+    public long insertScreen(Txn t, String fp, long windowMs) {
+        synchronized (WRITE_LOCK) {
+            if (!fp.isEmpty() && existsFp(fp)) return -1;
+            if (findNearbyAny(t.cents, t.kind, t.ts - windowMs, t.ts + windowMs) > 0) return -1;
+            return rawInsert(t, fp);
+        }
     }
 
     public void update(Txn t) {
@@ -172,7 +213,17 @@ public class Db extends SQLiteOpenHelper {
         try {
             android.content.ContentValues cv = new android.content.ContentValues();
             if (merchant != null && !merchant.isEmpty()) cv.put("merchant", merchant);
-            if (category != null && !category.isEmpty()) cv.put("category", category);
+            if (category != null && !category.isEmpty()) {
+                // 不降级：新分类是「其他」而原记录已有具体分类时，保留原来的
+                String cur = "";
+                Cursor c = getReadableDatabase().rawQuery(
+                        "SELECT category FROM txn WHERE id=?", new String[]{String.valueOf(id)});
+                if (c.moveToFirst()) cur = c.getString(0);
+                c.close();
+                boolean worse = "其他".equals(category) && cur != null
+                        && !cur.isEmpty() && !"其他".equals(cur);
+                if (!worse) cv.put("category", category);
+            }
             if (note != null && !note.isEmpty()) cv.put("note", note);
             if (srcCat != null && !srcCat.isEmpty()) cv.put("src_cat", srcCat);
             if (cv.size() > 0) {
@@ -192,6 +243,70 @@ public class Db extends SQLiteOpenHelper {
         boolean yes = c.moveToFirst();
         c.close();
         return yes;
+    }
+
+    /** 时间窗内是否有读屏记下的记录（raw 以 screen: 开头）。 */
+    public boolean existsScreenRecord(long cents, int kind, long fromTs, long toTs) {
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM txn WHERE cents=? AND kind=? AND ts>=? AND ts<=? "
+                        + "AND raw LIKE 'screen:%' LIMIT 1",
+                new String[]{String.valueOf(cents), String.valueOf(kind),
+                        String.valueOf(fromTs), String.valueOf(toTs)});
+        boolean yes = c.moveToFirst();
+        c.close();
+        return yes;
+    }
+
+    /** 找时间窗内任意一条同额同向记录（优先带商户的），返回 id；没有返回 -1。 */
+    public long findNearbyAny(long cents, int kind, long fromTs, long toTs) {
+        long id = -1;
+        try {
+            Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT id FROM txn WHERE cents=? AND kind=? AND ts>=? AND ts<=? "
+                            + "ORDER BY (merchant<>'') DESC, ABS(ts-?) ASC LIMIT 1",
+                    new String[]{String.valueOf(cents), String.valueOf(kind),
+                            String.valueOf(fromTs), String.valueOf(toTs),
+                            String.valueOf((fromTs + toTs) / 2)});
+            if (c.moveToFirst()) id = c.getLong(0);
+            c.close();
+        } catch (Throwable t) {
+            android.util.Log.e("AutoLedger", "findNearbyAny failed: " + t, t);
+        }
+        return id;
+    }
+
+    /**
+     * 合并「读屏 + 通知」重复：同额同向、时间窗内，读屏那条并入另一条（补商户/分类），然后删掉读屏那条。
+     * 只处理 raw 以 screen: 开头的记录，不会动两份账单里本来就存在的真实同额交易。
+     *
+     * @return 合并掉（删除）的条数
+     */
+    public int mergeScreenDuplicates(long windowMs) {
+        int merged = 0;
+        synchronized (WRITE_LOCK) {
+            java.util.List<long[]> screens = new java.util.ArrayList<long[]>();
+            java.util.List<String[]> screenInfo = new java.util.ArrayList<String[]>();
+            Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT id, ts, cents, kind, category, merchant FROM txn "
+                            + "WHERE raw LIKE 'screen:%' ORDER BY ts", null);
+            while (c.moveToNext()) {
+                screens.add(new long[]{c.getLong(0), c.getLong(1), c.getLong(2), c.getLong(3)});
+                screenInfo.add(new String[]{c.getString(4), c.getString(5)});
+            }
+            c.close();
+            for (int i = 0; i < screens.size(); i++) {
+                long[] s = screens.get(i);
+                String merchant = screenInfo.get(i)[1];
+                String category = screenInfo.get(i)[0];
+                long other = findNearbyAny(s[2], (int) s[3], s[1] - windowMs, s[1] + windowMs);
+                if (other > 0 && other != s[0]) {
+                    enrich(other, merchant, category, "", "");
+                    getWritableDatabase().delete("txn", "id=?", new String[]{String.valueOf(s[0])});
+                    merged++;
+                }
+            }
+        }
+        return merged;
     }
 
     // ---------- 读 ----------
