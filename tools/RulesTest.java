@@ -96,6 +96,9 @@ public class RulesTest {
         System.out.println("\n== 商户名没关键词时看正文");
         check("商户无关键词+食堂=餐饮", Rules.guessCategory("示例管理", "食堂 牛肉面", 0), "餐饮");
         check("商户无关键词+超市=购物", Rules.guessCategory("某某商贸", "超市 日用品", 0), "购物");
+        System.out.println("\n== 银行名不误判");
+        check("交通银行不归交通", Rules.guessCategory("交通银行", "信用卡消费 2.60", 0), "其他");
+        check("交通银行+地铁仍归交通", Rules.guessCategory("交通银行", "地铁 6.00", 0), "交通");
         System.out.println("\n== 收入细分");
         check("工资", Rules.guessCategory("某某科技", "工资发放", 1), "工资");
         check("红包", Rules.guessCategory("张三", "红包", 1), "红包");

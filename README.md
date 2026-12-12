@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| 版本 | 1.4.0（versionCode 18） |
+| 版本 | 1.4.1（versionCode 19） |
 | 包名 | `com.dsh.autoledger` |
 | 系统 | Android 8.0+（API 26），targetSdk 34 |
 | 体积 | 约 89 KB |
@@ -232,7 +232,7 @@ java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
 | 项 | 证据 |
 |---|---|
 | 构建 | `aapt2 → javac(11 个源文件) → d8 → zipalign → apksigner` 全绿，APK 91,324 字节 |
-| 版本 | `aapt2 dump badging` → versionCode=18, versionName=1.4.0 |
+| 版本 | `aapt2 dump badging` → versionCode=19, versionName=1.4.1 |
 | 通知监听 | `dumpsys notification` 显示服务已绑定，`onNotificationPosted` 收到并解析 |
 | 自动记账 | 模拟支付通知 → 入库 `19.90 餐饮(瑞幸)`、`35.50 交通(滴滴)`、`88.00 收入(收款到账)` |
 | 噪声过滤 | 「验证码 123456」类通知被丢弃，未入库 |
