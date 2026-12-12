@@ -188,7 +188,8 @@ auto-ledger/
 │  ├─ Txn.java                  数据结构
 │  └─ Ui.java                   配色与控件工具
 ├─ tools/                       单元测试与辅助脚本
-└─ docs/screenshots/            界面截图
+├─ docs/screenshots/            界面截图
+└─ docs/HANDOVER.md             交接文档（构建 / 测试 / 发版 / 隐私红线）
 ```
 
 ## 十三、跑测试
