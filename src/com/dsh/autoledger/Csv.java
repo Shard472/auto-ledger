@@ -34,7 +34,7 @@ public final class Csv {
     public static void export(List<Txn> list, OutputStream os) throws IOException {
         Writer w = new OutputStreamWriter(os, Charset.forName("UTF-8"));
         w.write('\ufeff'); // BOM，Excel 直接打开不乱码
-        w.write("日期,时间,类型,分类,商户,备注,金额(元),来源\n");
+        w.write("日期,时间,类型,分类,商户,备注,金额(元),来源,时间戳(ms)\n");
         SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
         SimpleDateFormat tf = new SimpleDateFormat("HH:mm:ss", Locale.US);
         for (Txn t : list) {
@@ -53,6 +53,8 @@ public final class Csv {
             w.write(yuan(t.cents));
             w.write(',');
             w.write(Txn.sourceName(t.source));
+            w.write(',');
+            w.write(String.valueOf(t.ts));   // 毫秒时间戳：导回本应用时用它精确匹配，避免多出重复
             w.write('\n');
         }
         w.flush();
@@ -104,6 +106,7 @@ public final class Csv {
         int iNote = col(header, "商品", "商品说明", "备注", "摘要", "商品名称");
         int iStatus = col(header, "交易状态", "当前状态", "状态");
         int iCategory = col(header, "交易分类", "分类");
+        int iMillis = col(header, "时间戳(ms)", "时间戳");
 
         boolean hasTime = iDateTime >= 0 || iDate >= 0 || iClock >= 0;
         if (!hasTime || iAmount < 0) {
@@ -121,7 +124,18 @@ public final class Csv {
             if (rawTime.isEmpty() && rawDate.isEmpty() && rawClock.isEmpty() && rawAmount.isEmpty()) continue;
 
             long ts;
-            if (!rawTime.isEmpty()) {
+            String rawMillis = at(row, iMillis);
+            long ms = -1;
+            if (!rawMillis.isEmpty()) {
+                try {
+                    ms = Long.parseLong(rawMillis.trim());
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            if (ms > 0) {
+                // 本应用导出的格式：直接用毫秒时间戳，禁止秒级截断造成的「导回变重复」
+                ts = ms;
+            } else if (!rawTime.isEmpty()) {
                 ts = parseTime(rawTime);
             } else if (!rawDate.isEmpty() && !rawClock.isEmpty()) {
                 // 日期、时间分两列（本应用的导出格式就是这样）

@@ -151,7 +151,7 @@ public class ScreenReaderService extends AccessibilityService {
     }
 
     private static boolean looksLikePaid(String s) {
-        String[] k = {"支付成功", "付款成功", "支付完成", "付款完成", "已支付", "已付款"};
+        String[] k = {"支付成功", "付款成功", "支付完成", "付款完成", "交易成功"};
         for (String w : k) {
             if (s.contains(w)) return true;
         }
