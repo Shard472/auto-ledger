@@ -39,7 +39,7 @@ if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
 
 Step 'aapt2 link'
 $flats = @(Get-ChildItem "$build\res" -Recurse -Filter *.flat | ForEach-Object { $_.FullName })
-& "$bt\aapt2.exe" link -o "$build\base.apk" -I $androidJar --manifest $manifest --java "$build\gen" --min-sdk-version 26 --target-sdk-version 34 --version-code 17 --version-name 1.3.3 --auto-add-overlay @flats
+& "$bt\aapt2.exe" link -o "$build\base.apk" -I $androidJar --manifest $manifest --java "$build\gen" --min-sdk-version 26 --target-sdk-version 34 --version-code 18 --version-name 1.4.0 --auto-add-overlay @flats
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 Step 'javac'

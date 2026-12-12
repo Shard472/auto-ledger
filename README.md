@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| 版本 | 1.3.3（versionCode 17） |
+| 版本 | 1.4.0（versionCode 18） |
 | 包名 | `com.dsh.autoledger` |
 | 系统 | Android 8.0+（API 26），targetSdk 34 |
 | 体积 | 约 89 KB |
@@ -25,6 +25,10 @@
 | 记账后的确认提示 | 抓取日志（校准用） | 账单按周分组 |
 |---|---|---|
 | ![记账提示](docs/screenshots/08-capture-notice.png) | ![抓取日志](docs/screenshots/04-raw-log.png) | ![按周](docs/screenshots/12-list-weekly.png) |
+
+| 日间模式 · 账单 | 日间模式 · 设置 |
+|---|---|
+| ![日间账单](docs/screenshots/21-light-ledger.png) | ![日间设置](docs/screenshots/22-light-settings.png) |
 
 （截图取自 Android 14 模拟器实机运行）
 
@@ -105,6 +109,8 @@
 ## 六、统计、预算与配色
 
 **颜色规则（全应用统一）**：**支出红**、**收入绿**、**结余白**。
+
+**外观**：设置 → 外观 → 「夜间模式」开关。默认夜间（深色），关掉是日间（浅色背景、深色文字）。切换后界面重建一次，账本数据不动，当前标签页和月份保持不变。
 
 - **账单页**：顶部可切 `按天 | 按周`；按周时每组是一整周（周一~周日），组头显示该周支出 / 收入合计。点分组头收起 / 展开，右上角 `收起全部 / 展开全部`。
 - **统计页**：可切 `本月 | 本周`。本月显示支出 / 收入 / 结余 + 支出分类占比 + **每周支出分类**（点某周展开该周分类明细）；本周显示每日明细。
@@ -225,8 +231,8 @@ java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
 
 | 项 | 证据 |
 |---|---|
-| 构建 | `aapt2 → javac(11 个源文件) → d8 → zipalign → apksigner` 全绿，APK 91,321 字节 |
-| 版本 | `aapt2 dump badging` → versionCode=17, versionName=1.3.3 |
+| 构建 | `aapt2 → javac(11 个源文件) → d8 → zipalign → apksigner` 全绿，APK 91,324 字节 |
+| 版本 | `aapt2 dump badging` → versionCode=18, versionName=1.4.0 |
 | 通知监听 | `dumpsys notification` 显示服务已绑定，`onNotificationPosted` 收到并解析 |
 | 自动记账 | 模拟支付通知 → 入库 `19.90 餐饮(瑞幸)`、`35.50 交通(滴滴)`、`88.00 收入(收款到账)` |
 | 噪声过滤 | 「验证码 123456」类通知被丢弃，未入库 |
@@ -245,6 +251,8 @@ java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
 | 首页结余 | 支出 / 收入 / **结余** 三行并排，预算单独一行（`结余 -¥155.54`） |
 | 通知+读屏不重复 | 先通知 88.88 再开同额支付页 → 仍 1 条；先开 66.66 支付页再发通知 → 仍 1 条 |
 | 分类看正文 | 商户「示例管理」无关键词、页面正文含「食堂 牛肉面」→ 归**餐饮**（旧版落「其他」） |
+| 日间/夜间切换 | 关掉「夜间模式」→ 整个界面变浅色（白卡片、深字、状态栏图标转深色），再打开恢复深色；标签页与月份保持 |
+| 结余不依赖预算 | 预算未设置时首页仍显示 `收入 ¥0.00　结余 -¥155.54` |
 | 后台白名单 | 允许后 `dumpsys deviceidle whitelist` 出现本应用 |
 
 

@@ -47,6 +47,7 @@ public class MainActivity extends Activity {
     private static final String PREF = "app";
     private static final String K_BUDGET = "budget_cents";
     private static final String K_DEDUP = "dedup_cross_app";
+    private static final String K_DARK = "dark_mode";
 
     private Db db;
     private FrameLayout content;
@@ -101,10 +102,53 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Ui.applyTheme(getSharedPreferences(PREF, MODE_PRIVATE).getBoolean(K_DARK, true));
+        applyWindowTheme();
         db = Db.get(this);
         setContentView(buildShell());
-        switchTab(0);
+        int tab = 0;
+        if (savedInstanceState != null) {
+            tab = savedInstanceState.getInt("tab", 0);
+            monthOffset = savedInstanceState.getInt("monthOffset", 0);
+            statsPeriod = savedInstanceState.getInt("statsPeriod", 0);
+            listPeriod = savedInstanceState.getInt("listPeriod", 0);
+        }
+        switchTab(tab);
         askNotificationPermission();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("tab", tabIndex);
+        out.putInt("monthOffset", monthOffset);
+        out.putInt("statsPeriod", statsPeriod);
+        out.putInt("listPeriod", listPeriod);
+    }
+
+    /** 状态栏 / 导航栏 / 窗口底色跟着主题走 */
+    private void applyWindowTheme() {
+        try {
+            getWindow().setStatusBarColor(Ui.BG);
+            getWindow().setNavigationBarColor(Ui.BG);
+            if (Build.VERSION.SDK_INT >= 26) {
+                getWindow().setNavigationBarDividerColor(Ui.BG);
+            }
+            int flags = getWindow().getDecorView().getSystemUiVisibility();
+            int lightStatus = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            int lightNav = 0x00000010;   // SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            if (Ui.isDark()) {
+                flags &= ~lightStatus;
+                flags &= ~lightNav;
+            } else {
+                flags |= lightStatus;
+                flags |= lightNav;
+            }
+            getWindow().getDecorView().setSystemUiVisibility(flags);
+            getWindow().getDecorView().setBackgroundColor(Ui.BG);
+        } catch (Throwable t) {
+            android.util.Log.e("AutoLedger", "applyWindowTheme failed: " + t, t);
+        }
     }
 
     private void askNotificationPermission() {
@@ -1221,6 +1265,29 @@ public class MainActivity extends Activity {
         auto.addView(confirmHint);
         col.addView(auto);
 
+        // ---- 外观 ----
+        LinearLayout look = card();
+        look.addView(sectionTitle("外观"));
+        Switch darkSw = new Switch(this);
+        darkSw.setChecked(Ui.isDark());
+        darkSw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                if (isChecked == Ui.isDark()) return;
+                getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                        .putBoolean(K_DARK, isChecked).apply();
+                Ui.applyTheme(isChecked);
+                recreate();     // 整页重建一次，所有颜色才会跟上
+            }
+        });
+        look.addView(settingRow("夜间模式", darkSw, null));
+        TextView lookHint = Ui.tv(this,
+                "关掉就是日间模式（浅色背景、深色文字）。切换后界面会重建一次，账本数据不受影响。",
+                11, Ui.HINT, false);
+        Ui.pad(lookHint, this, 16, 0, 16, 12);
+        look.addView(lookHint);
+        col.addView(look);
+
         // ---- 预算 ----
         LinearLayout bud = card();
         bud.addView(sectionTitle("预算"));
@@ -1293,7 +1360,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.3.3 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.4.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);

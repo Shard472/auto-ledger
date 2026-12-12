@@ -10,16 +10,51 @@ import android.widget.TextView;
 /** 极简 UI 工具类：统一配色、间距、圆角。 */
 public class Ui {
 
-    public static final int BG = 0xFF0F1115;
-    public static final int CARD = 0xFF171A21;
-    public static final int CARD2 = 0xFF1D2230;
-    public static final int TEXT = 0xFFF2F5FA;
-    public static final int SUB = 0xFF8A93A6;
-    public static final int HINT = 0xFF5C6478;
-    public static final int EXP = 0xFFF87171;
-    public static final int INC = 0xFF4ADE80;
-    public static final int ACC = 0xFF7C9CFF;
-    public static final int LINE = 0xFF232936;
+    // 颜色随主题切换（夜间 / 日间），所以不是 final，切换后重建界面即可生效
+    public static int BG = 0xFF0F1115;
+    public static int CARD = 0xFF171A21;
+    public static int CARD2 = 0xFF1D2230;
+    public static int TEXT = 0xFFF2F5FA;
+    public static int SUB = 0xFF8A93A6;
+    public static int HINT = 0xFF5C6478;
+    public static int EXP = 0xFFF87171;
+    public static int INC = 0xFF4ADE80;
+    public static int ACC = 0xFF7C9CFF;
+    public static int LINE = 0xFF232936;
+
+    private static boolean dark = true;
+
+    public static boolean isDark() {
+        return dark;
+    }
+
+    /** 切换配色：夜间（默认）/ 日间 */
+    public static void applyTheme(boolean isDark) {
+        dark = isDark;
+        if (isDark) {
+            BG = 0xFF0F1115;
+            CARD = 0xFF171A21;
+            CARD2 = 0xFF1D2230;
+            TEXT = 0xFFF2F5FA;
+            SUB = 0xFF8A93A6;
+            HINT = 0xFF5C6478;
+            EXP = 0xFFF87171;
+            INC = 0xFF4ADE80;
+            ACC = 0xFF7C9CFF;
+            LINE = 0xFF232936;
+        } else {
+            BG = 0xFFF4F5F7;
+            CARD = 0xFFFFFFFF;
+            CARD2 = 0xFFEDF0F5;
+            TEXT = 0xFF15181E;
+            SUB = 0xFF5B6472;
+            HINT = 0xFF98A0AE;
+            EXP = 0xFFD64545;
+            INC = 0xFF16A34A;
+            ACC = 0xFF3B66E0;
+            LINE = 0xFFE3E7EF;
+        }
+    }
 
     public static int dp(Context c, float v) {
         return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f);
