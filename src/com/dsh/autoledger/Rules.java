@@ -195,6 +195,8 @@ public final class Rules {
     /** 按词表顺序扫描，命中即返回；不命中时支出为「其他」、收入为「收入」 */
     private static String scan(String hay, int kind) {
         String lower = hay.toLowerCase();
+        // 「交通银行」不是出行，先把银行名摘掉，免得把卡消费记成交通
+        lower = lower.replace("交通银行", "银行").replace("交通信用卡", "信用卡");
         String[][] groups = kind == 1 ? INCOME_WORDS : CATEGORY_WORDS;
         for (String[] group : groups) {
             for (int i = 1; i < group.length; i++) {

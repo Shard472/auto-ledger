@@ -22,8 +22,15 @@ public class LedgerService extends NotificationListenerService {
     /** 跨应用去重窗口：3 分钟内同金额视为同一笔（避免微信 + 银行重复记两笔） */
     private static final long DEDUP_WINDOW_MS = 180000L;
 
+    /** 装好/重装后第一次绑定监听时，只认这几分钟内的通知；更早的通知栏旧消息一律忽略 */
+    private static final long FIRST_BIND_WINDOW_MS = 300000L;   // 5 分钟
+    public static final String K_BIND_DONE = "first_bind_done";
+
     /** 服务是否已连上（系统可能因省电把它停掉） */
     public static volatile boolean sConnected = false;
+
+    /** 首次绑定的时间窗：通知 postTime 早于它就跳过（0 = 不做限制） */
+    private long skipBefore = 0;
 
     private Db db;
     private SharedPreferences prefs;
@@ -38,6 +45,12 @@ public class LedgerService extends NotificationListenerService {
     @Override
     public void onListenerConnected() {
         sConnected = true;
+        // 重装/首次授权时，系统会把通知栏里还在的旧通知再投一遍。
+        // 只认最近 5 分钟内发出的通知，避免把几天前的旧消息补记成账。
+        if (!prefs.getBoolean(K_BIND_DONE, false)) {
+            prefs.edit().putBoolean(K_BIND_DONE, true).apply();
+            skipBefore = System.currentTimeMillis() - FIRST_BIND_WINDOW_MS;
+        }
     }
 
     @Override
@@ -92,6 +105,12 @@ public class LedgerService extends NotificationListenerService {
         }
 
         long ts = sbn.getPostTime();
+
+        // 首次绑定：通知栏里的旧消息不补记
+        if (skipBefore > 0 && ts < skipBefore) {
+            android.util.Log.d("AutoLedger", "skip stale notification ts=" + ts);
+            return;
+        }
 
         Rules.Result r = Rules.parse(pkg, title, body.toString());
         android.util.Log.d("AutoLedger", "posted pkg=" + pkg + " title=" + title

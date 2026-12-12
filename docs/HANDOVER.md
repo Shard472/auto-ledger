@@ -9,11 +9,11 @@
 |---|---|
 | 项目 | 安卓自动记账 App「小账」 |
 | 仓库 | https://github.com/Shard472/auto-ledger （公开，MIT） |
-| 版本 | **1.4.0**（versionCode 18） |
+| 版本 | **1.4.1**（versionCode 19） |
 | 最新提交 | `8a9a11d` |
 | Release | `v1.3.3` 已打 tag，APK 91,324 字节，SHA-256 `09067543…D7418C59` |
 | 代码量 | 11 个源文件 / 3,923 行 Java；4 个测试文件 / 406 行 |
-| 测试 | 121 条断言全过（Rules 54 / CSV 29 / Excel 23 / 读屏 15） |
+| 测试 | 123 条断言全过（Rules 56 / CSV 29 / Excel 23 / 读屏 15） |
 | 打包 | 纯 Java，**不用 Gradle**，脚本直接调 Android SDK 工具链 |
 
 ## 1. 硬约束（不要擅自改）
@@ -116,7 +116,7 @@ javac -encoding UTF-8 -d E:\t4 src\com\dsh\autoledger\Rules.java src\com\dsh\aut
 java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
 ```
 
-当前基线：**Rules 54 / CSV 29 / Excel 23 / 读屏 15 = 121 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
+当前基线：**Rules 56 / CSV 29 / Excel 23 / 读屏 15 = 123 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
 
 ## 5. 运行与手工验收
 
