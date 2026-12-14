@@ -9,7 +9,7 @@
 |---|---|
 | 项目 | 安卓自动记账 App「小账」 |
 | 仓库 | https://github.com/Shard472/auto-ledger （公开，MIT） |
-| 版本 | **1.5.0**（versionCode 21） |
+| 版本 | **1.5.1**（versionCode 22） |
 | 最新提交 | `8a9a11d` |
 | Release | `v1.3.3` 已打 tag，APK 95,417 字节，SHA-256 `E78436A0…897B98B8` |
 | 代码量 | 11 个源文件 / 3,923 行 Java；4 个测试文件 / 406 行 |

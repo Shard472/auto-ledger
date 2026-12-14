@@ -176,8 +176,28 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             android.util.Log.e("AutoLedger", "register refresh receiver failed", t);
         }
-        // 从系统设置返回时，刷新当前页（监听权限状态会变）
+        // 权限状态可能变了：先检测再渲染（设置页要显示断开时间）
+        checkA11yDropped();
         renderTab();
+    }
+
+    /** 无障碍被系统关掉时提示一次（本应用没有任何自动关闭它的代码） */
+    private void checkA11yDropped() {
+        boolean on = accessibilityEnabled();
+        android.content.SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        boolean was = sp.getBoolean("a11y_was_on", false);
+        if (on) {
+            if (!was) {
+                sp.edit().putBoolean("a11y_was_on", true).remove("a11y_unbind_ts").apply();
+            }
+        } else if (was) {
+            long recorded = sp.getLong("a11y_unbind_ts", 0);
+            sp.edit().putBoolean("a11y_was_on", false)
+                    .putLong("a11y_unbind_ts", recorded > 0 ? recorded : System.currentTimeMillis())
+                    .apply();
+            Toast.makeText(this, "无障碍读屏被系统关掉了，之后的支付可能漏记。设置里已显示时间，重新开启即可。",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
@@ -1203,6 +1223,18 @@ public class MainActivity extends Activity {
         Ui.pad(a11yHint, this, 16, 10, 16, 12);
         auto.addView(a11yHint);
 
+        // 被系统/省电策略解绑过的，显示时间点，方便判断是谁关的
+        if (!a11y) {
+            long unboundAt = getSharedPreferences(PREF, MODE_PRIVATE).getLong("a11y_unbind_ts", 0);
+            if (unboundAt > 0) {
+                TextView last = Ui.tv(this, "上次发现被关闭：" + fullTime(unboundAt)
+                                + "（多由系统或省电策略解除，重新打开即可恢复）",
+                        11, Ui.EXP, false);
+                Ui.pad(last, this, 16, 0, 16, 12);
+                auto.addView(last);
+            }
+        }
+
         auto.addView(Ui.divider(this));
         final boolean batteryOk = ignoringBatteryOptimizations();
         auto.addView(settingRow("忽略电池优化",
@@ -1360,7 +1392,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.5.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.5.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);

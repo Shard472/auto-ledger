@@ -57,12 +57,20 @@ public class ScreenReaderService extends AccessibilityService {
         super.onServiceConnected();
         sConnected = true;
         db = Db.get(this);
+        getSharedPreferences("app", MODE_PRIVATE).edit()
+                .putBoolean("a11y_bound_once", true).apply();
         android.util.Log.i("AutoLedger", "screen reader connected");
     }
 
     @Override
     public boolean onUnbind(Intent intent) {
         sConnected = false;
+        // 记下被解绑的时间：设置页会显示，用来判断是系统/省电策略关的
+        try {
+            getSharedPreferences("app", MODE_PRIVATE).edit()
+                    .putLong("a11y_unbind_ts", System.currentTimeMillis()).apply();
+        } catch (Throwable ignored) {
+        }
         android.util.Log.i("AutoLedger", "screen reader unbound");
         return super.onUnbind(intent);
     }
