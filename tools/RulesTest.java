@@ -107,6 +107,8 @@ public class RulesTest {
         check("理财收益", Rules.guessCategory("余额宝", "收益", 1), "理财");
         check("转账", Rules.guessCategory("李四", "转账", 1), "转账");
         check("收入兜底", Rules.guessCategory("", "一笔款项", 1), "收入");
+        check("旗舰店=购物", Rules.guessCategory("测试旗舰店", "订单", 0), "购物");
+        check("饭店仍=餐饮", Rules.guessCategory("老王饭店", "午饭", 0), "餐饮");
         System.out.println("\n== 反向用例（来自缺陷报告）");
         Rules.Result n1 = Rules.parse("com.tencent.mm", "消息", "今晚拼单每人17.23元");
         check("无支付动作不算账", n1, null);

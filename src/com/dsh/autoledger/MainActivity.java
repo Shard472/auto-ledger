@@ -1196,8 +1196,8 @@ public class MainActivity extends Activity {
                         openAccessibilitySettings();
                     }
                 }));        TextView a11yHint = Ui.tv(this,
-                "开启后，微信 / 支付宝的「支付成功」页会被读一次，抓收款方名称，把通知里缺的商户补上。"
-                        + "只在这两个 App 的支付页面读取，内容不出本机。",
+                "开启后，微信 / 支付宝 / 淘宝 / 京东 / 拼多多 / 美团等 App 的「支付成功」页会被读一次，"
+                        + "抓金额和收款方，把通知里缺的商户补上。只在支付页面读取，内容不出本机。",
                 11, Ui.HINT, false);
         a11yHint.setLineSpacing(dp(3), 1f);
         Ui.pad(a11yHint, this, 16, 10, 16, 12);
@@ -1360,7 +1360,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.4.2 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.5.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);

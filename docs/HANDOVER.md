@@ -9,11 +9,11 @@
 |---|---|
 | 项目 | 安卓自动记账 App「小账」 |
 | 仓库 | https://github.com/Shard472/auto-ledger （公开，MIT） |
-| 版本 | **1.4.2**（versionCode 20） |
+| 版本 | **1.5.0**（versionCode 21） |
 | 最新提交 | `8a9a11d` |
 | Release | `v1.3.3` 已打 tag，APK 95,417 字节，SHA-256 `E78436A0…897B98B8` |
 | 代码量 | 11 个源文件 / 3,923 行 Java；4 个测试文件 / 406 行 |
-| 测试 | 131 条断言全过（Rules 63 / CSV 30 / Excel 23 / 读屏 15） |
+| 测试 | 133 条断言全过（Rules 65 / CSV 30 / Excel 23 / 读屏 15） |
 | 打包 | 纯 Java，**不用 Gradle**，脚本直接调 Android SDK 工具链 |
 
 ## 1. 硬约束（不要擅自改）
@@ -116,7 +116,7 @@ javac -encoding UTF-8 -d E:\t4 src\com\dsh\autoledger\Rules.java src\com\dsh\aut
 java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
 ```
 
-当前基线：**Rules 63 / CSV 30 / Excel 23 / 读屏 15 = 131 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
+当前基线：**Rules 65 / CSV 30 / Excel 23 / 读屏 15 = 133 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
 
 ## 5. 运行与手工验收
 
@@ -176,7 +176,7 @@ $adb='E:\AndroidBuild\sdk\platform-tools\adb.exe'
 
 **① 通知监听**：`onNotificationPosted` → 拼 title/text/bigText/subText/lines → `Rules.parse()`（噪声过滤 → 金额 → 方向 → 商户 → 分类）→ 去重 → 入库 → 广播刷新 UI → 记账确认通知 → 预算检查。
 
-**② 读屏**：只在 `com.tencent.mm` / `com.eg.android.AlipayGphone` 且页面含「支付成功/付款成功」时读文本树 → `ScreenParser.parse()` 抽金额+商户 → 找 3 分钟内同额同向的自动记录**补全**（不新增），找不到就新记一笔。
+**② 读屏**：只在微信 / 支付宝 / 淘宝 / 天猫 / 京东 / 拼多多 / 闲鱼 / 美团 / 抖音 / 唯品会 / 苏宁 / 飞猪，且页面含「支付成功/付款成功」时读文本树（包名清单在 `ScreenReaderService.WATCH` 与 `accessibility_service_config.xml` 两处，改一处必须同步另一处） → `ScreenParser.parse()` 抽金额+商户 → 找 3 分钟内同额同向的自动记录**补全**（不新增），找不到就新记一笔。
 
 **③ 导入**：xlsx（解 zip 读 OOXML）或 csv（GBK/UTF-8 自动识别）→ 表头识别 → 跳过不计收支/交易关闭/全额退款/无金额 → 去重 → 入库；已存在的自动记录会被「补全」商户与分类。
 

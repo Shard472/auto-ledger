@@ -6,4 +6,4 @@
     android:canRetrieveWindowContent="true"
     android:description="@string/access_desc"
     android:notificationTimeout="120"
-    android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone" />
+    android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.taobao.taobao,com.tmall.wireless,com.jingdong.app.mall,com.xunmeng.pinduoduo,com.taobao.idlefish,com.sankuai.meituan,com.ss.android.ugc.aweme,com.achievo.vipshop,com.suning.mobile.ebuy,com.taobao.trip" />

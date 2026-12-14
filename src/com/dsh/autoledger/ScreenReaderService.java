@@ -18,6 +18,31 @@ public class ScreenReaderService extends AccessibilityService {
     public static final String WECHAT = "com.tencent.mm";
     public static final String ALIPAY = "com.eg.android.AlipayGphone";
 
+    /**
+     * 只读这些 App 的页面（必须与 accessibility_service_config.xml 的 packageNames 保持一致）。
+     * 购物/外卖类 App 的「支付成功」页在自己的进程里，不读就抓不到。
+     */
+    private static final String[] WATCH = {
+            WECHAT, ALIPAY,
+            "com.taobao.taobao",          // 淘宝
+            "com.tmall.wireless",         // 天猫
+            "com.jingdong.app.mall",      // 京东
+            "com.xunmeng.pinduoduo",      // 拼多多
+            "com.taobao.idlefish",        // 闲鱼
+            "com.sankuai.meituan",        // 美团
+            "com.ss.android.ugc.aweme",   // 抖音
+            "com.achievo.vipshop",        // 唯品会
+            "com.suning.mobile.ebuy",     // 苏宁
+            "com.taobao.trip"             // 飞猪
+    };
+
+    private static boolean watching(String pkg) {
+        for (String p : WATCH) {
+            if (p.equals(pkg)) return true;
+        }
+        return false;
+    }
+
     private static final long DEBOUNCE_MS = 2500L;      // 同一页面重复回调的间隔
     private static final long MATCH_WINDOW_MS = 180000L; // 找通知那笔的时间窗
 
@@ -58,7 +83,7 @@ public class ScreenReaderService extends AccessibilityService {
     private void handle(AccessibilityEvent event) {
         if (event == null) return;
         String pkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
-        if (!WECHAT.equals(pkg) && !ALIPAY.equals(pkg)) return;
+        if (!watching(pkg)) return;
         if (db == null) db = Db.get(this);
         if (!getSharedPreferences("app", MODE_PRIVATE).getBoolean("screen_read", true)) return;
 
