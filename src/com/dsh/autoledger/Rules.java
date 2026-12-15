@@ -189,13 +189,32 @@ public final class Rules {
             "来自\\s*([^\\s，,。;；\\n]{2,24})"
     };
 
+    /** 页面按钮 / 通知标题 / 通用文案：长得像文字，但不是商户名 */
+    private static final String[] UI_WORDS = {
+            "最近消息", "回首页", "返回首页", "返回", "首页", "消息", "通知", "服务通知",
+            "系统通知", "微信", "微信支付", "支付宝", "账单", "账单详情", "查看详情", "查看账单",
+            "查看", "完成", "支付成功", "付款成功", "支付完成", "付款完成", "确定", "取消",
+            "关闭", "知道了", "更多", "详情", "订单", "交易记录", "全部", "收付款", "扫一扫",
+            "立即支付", "去支付", "分享", "再逛逛", "支付", "付款", "收款"
+    };
+
+    /** 这个候选是不是界面文案而不是商户 */
+    static boolean isUiWord(String s) {
+        if (s == null) return true;
+        String t = s.trim();
+        for (String w : UI_WORDS) {
+            if (t.equals(w)) return true;
+        }
+        return false;
+    }
+
     public static String findMerchant(String text) {
         if (text == null) return "";
         for (String p : MERCHANT_PATTERNS) {
             Matcher m = Pattern.compile(p).matcher(text);
             if (m.find()) {
                 String s = m.group(1).trim();
-                if (!s.isEmpty() && !s.matches("[¥￥\\d\\s.,]+")) return s;
+                if (!s.isEmpty() && !s.matches("[¥￥\\d\\s.,]+") && !isUiWord(s)) return s;
             }
         }
         return "";

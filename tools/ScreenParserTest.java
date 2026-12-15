@@ -67,6 +67,13 @@ public class ScreenParserTest {
         check("聊天页返回 null", ScreenParser.parse(L("微信", "聊天", "文件传输助手")), null);
         check("空页面返回 null", ScreenParser.parse(L()), null);
 
+        System.out.println("\n== 按钮/通知标题不能当商户（对账实测：最近消息 / 回首页）");
+        ScreenParser.Hit h8 = ScreenParser.parse(L("支付成功", "¥14.00", "最近消息", "回首页"));
+        check("金额", h8.cents, 1400L);
+        check("商户不是「最近消息」", h8.merchant, "");
+        ScreenParser.Hit h9 = ScreenParser.parse(L("支付成功", "¥3.00", "回首页"));
+        check("金额", h9.cents, 300L);
+        check("商户不是「回首页」", h9.merchant, "");
         System.out.println("\n--------------------------------");
         System.out.println("PASS=" + pass + "  FAIL=" + fail);
         if (fail > 0) System.exit(1);

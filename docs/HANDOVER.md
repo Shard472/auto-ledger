@@ -9,11 +9,11 @@
 |---|---|
 | 项目 | 安卓自动记账 App「小账」 |
 | 仓库 | https://github.com/Shard472/auto-ledger （公开，MIT） |
-| 版本 | **1.7.1**（versionCode 25） |
+| 版本 | **1.7.2**（versionCode 26） |
 | 最新提交 | `8a9a11d` |
-| Release | 已发布 `v1.3.2`；最新 tag `v1.5.1`；当前源码 **1.7.1**，APK 12,493,673 字节，SHA-256 `D29A15EB…84871031` |
+| Release | 已发布 `v1.3.2`；最新 tag `v1.5.1`；当前源码 **1.7.1**，APK 12,493,671 字节，SHA-256 `F19E1E20…95476024` |
 | 代码量 | 11 个源文件 / 3,923 行 Java；4 个测试文件 / 406 行 |
-| 测试 | 169 条断言全过（Rules 65 / CSV 30 / Excel 23 / 读屏 15 / OCR 36） |
+| 测试 | 177 条断言全过（Rules 69 / CSV 30 / Excel 23 / 读屏 19 / OCR 36） |
 | 打包 | 纯 Java，**不用 Gradle**，脚本直接调 Android SDK 工具链 |
 
 ## 1. 硬约束（不要擅自改）
@@ -76,7 +76,9 @@ powershell -File tools\fetch_mlkit.ps1   # 首次：下载离线 OCR 引擎到 E
 .\build.bat                    # 或 powershell -File .\build.ps1
 ```
 
-> 截图识别分两种输入：**支付成功页**（单笔 → 确认弹窗）和**账单列表**（多笔 → 逐行识别、逐笔勾选；点任意一行可在导入前改商户/金额/收支/分类，然后逐笔入账；顶部「支出/收入」汇总行丢弃）。账单解析依赖 ML Kit 每行的 boundingBox 聚合行，不能按文字块顺序配对，改 `OcrParser.parseBill` 时务必保留坐标逻辑。
+> 截图识别分两种输入：**支付成功页**（单笔 → 确认弹窗）和**账单列表**（多笔 → 逐行识别、逐笔勾选；点任意一行可在导入前改商户/金额/收支/分类，然后逐笔入账；顶部「支出/收入」汇总行丢弃）。
+
+> **导入配对规则（1.7.2 起，改前先看）**：账单行优先按「同秒+同额+同向」跳过（重复导入幂等）；否则找 ±3 分钟内同额同向、且未被本次导入占用的任意来源记录（自动/手动/截图导入）做补全（商户/分类/空备注），不再重复新增；本次新插入的行也进 `usedIds`，所以同一份账单里两笔同额交易不会被并成一条。`enrich` 不覆盖已有备注。账单解析依赖 ML Kit 每行的 boundingBox 聚合行，不能按文字块顺序配对，改 `OcrParser.parseBill` 时务必保留坐标逻辑。
 
 > 截图识别依赖 Google ML Kit 的离线中文模型（打包进 APK，无需 Gradle/Play 服务/联网）。默认只打 rm64-v8a + rmeabi-v7a；装 x86_64 模拟器调试时：powershell -File .\build.ps1 -Abis 'arm64-v8a,armeabi-v7a,x86_64'（APK 约 16.6 MB）。
 
@@ -121,7 +123,7 @@ javac -encoding UTF-8 -d E:\t4 src\com\dsh\autoledger\Rules.java src\com\dsh\aut
 java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
 ```
 
-当前基线：**Rules 65 / CSV 30 / Excel 23 / 读屏 15 / OCR 36 = 169 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
+当前基线：**Rules 69 / CSV 30 / Excel 23 / 读屏 19 / OCR 36 = 177 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
 
 ## 5. 运行与手工验收
 

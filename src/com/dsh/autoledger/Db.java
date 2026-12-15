@@ -229,7 +229,15 @@ public class Db extends SQLiteOpenHelper {
                         && !cur.isEmpty() && !"其他".equals(cur);
                 if (!worse) cv.put("category", category);
             }
-            if (note != null && !note.isEmpty()) cv.put("note", note);
+            if (note != null && !note.isEmpty()) {
+            // 已有备注（手动填的「打车」之类）不覆盖；只有空备注才用账单里的补
+            String curNote = "";
+            Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT note FROM txn WHERE id=?", new String[]{String.valueOf(id)});
+            if (c.moveToFirst()) curNote = c.getString(0);
+            c.close();
+            if (curNote == null || curNote.isEmpty()) cv.put("note", note);
+        }
             if (srcCat != null && !srcCat.isEmpty()) cv.put("src_cat", srcCat);
             if (cv.size() > 0) {
                 getWritableDatabase().update("txn", cv, "id=?", new String[]{String.valueOf(id)});
@@ -278,6 +286,33 @@ public class Db extends SQLiteOpenHelper {
             android.util.Log.e("AutoLedger", "findNearbyTxn failed: " + e, e);
         }
         return t;
+    }
+
+    /**
+     * 导入用：找时间窗内同额同向、且不在 excluded 里的候选记录。
+     * 优先带商户的、离账单时间近的；全部被占用就返回 -1。
+     */
+    public long findNearbyTxnId(long cents, int kind, long from, long to, java.util.Set<Long> excluded) {
+        long id = -1;
+        try {
+            Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT id FROM txn WHERE cents=? AND kind=? AND ts>=? AND ts<=? "
+                            + "ORDER BY (merchant<>'') DESC, ABS(ts-?) ASC",
+                    new String[]{String.valueOf(cents), String.valueOf(kind),
+                            String.valueOf(from), String.valueOf(to),
+                            String.valueOf((from + to) / 2)});
+            while (c.moveToNext()) {
+                long cand = c.getLong(0);
+                if (excluded == null || !excluded.contains(cand)) {
+                    id = cand;
+                    break;
+                }
+            }
+            c.close();
+        } catch (Throwable t) {
+            android.util.Log.e("AutoLedger", "findNearbyTxnId failed: " + t, t);
+        }
+        return id;
     }
 
     /** 找时间窗内任意一条同额同向记录（优先带商户的），返回 id；没有返回 -1。 */

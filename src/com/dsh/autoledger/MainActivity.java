@@ -1475,7 +1475,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.7.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.7.2 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2218,30 +2218,36 @@ public class MainActivity extends Activity {
                 int dup = 0;
                 int enriched = 0;
                 String extra = "";
-                // 一次导入里，每条自动记录只能被一行账单配对；否则两笔同额交易会并成一条
-                final java.util.Set<Long> pairedAuto = new java.util.HashSet<Long>();
+                // 一次导入里，每条已有记录只能被一行账单配对；本次刚插入的行也不能再被后面的账单行配对
+                // （否则同一份账单里两笔同额交易会被并成一条）
+                final java.util.Set<Long> usedIds = new java.util.HashSet<Long>();
                 for (Txn t : p.items) {
                     t.category = db.resolveCategory(t.merchant, t.category);
                     if (forceAll) {
-                        db.insertForced(t);
-                        added++;
+                        long fid = db.insertForced(t);
+                        if (fid > 0) {
+                            usedIds.add(fid);
+                            added++;
+                        } else {
+                            dup++;
+                        }
                         continue;
                     }
-                    // 重复导入同一份账单，用「完全相同的指纹」判重。
-                    // 绝不能用「±3 分钟同金额」：真实账单里同一个人 2 分钟内
-                    // 两笔同额转账很常见，时间窗会把它们误判成重复（已踩过）。
-                    // 另外要按「同秒+同额+同方向」拦一次：通知已经自动记过的账，
-                    // 账单里还会再出现一条，不拦就会变成两笔。
+                    // 重复导入同一份账单：同一秒 + 同金额 + 同方向 → 跳过，保证重复导入幂等。
                     if (db.existsExact(t.ts, t.cents, t.kind)) {
                         dup++;
                         continue;
                     }
-                    // 通知已经自动记过的那笔：不重复插入，但要用账单里的商户/分类
-                    // 把它补全——自动通知常常没有商户名，只能落「其他」。
-                    long existId = db.findOtherSourceId(t.cents, t.kind,
-                            t.ts - 180000L, t.ts + 180000L, 0);
-                    if (existId > 0 && !pairedAuto.contains(existId)) {
-                        pairedAuto.add(existId);
+                    // 账单行可以补全「任何来源」的已有记录（通知自动、手动补录、截图识别），
+                    // 只要同额同向且在 ±3 分钟内、且没被本次导入用过：
+                    //  - 通知时间与交易时间常差几秒到几分钟；
+                    //  - 手动补录的时间经常是「想起时才记」，也常落在同一笔的几分钟内；
+                    //  - 截图识别记的就是这笔。
+                    // 不配对就会把同一笔再记一遍（对账时实测会多出 5 笔）。
+                    long existId = db.findNearbyTxnId(t.cents, t.kind,
+                            t.ts - 180000L, t.ts + 180000L, usedIds);
+                    if (existId > 0) {
+                        usedIds.add(existId);
                         db.enrich(existId, t.merchant,
                                 db.resolveCategory(t.merchant, t.category), t.note, t.srcCat);
                         enriched++;
@@ -2251,8 +2257,12 @@ public class MainActivity extends Activity {
                     // 换了前缀会让老用户重导入时全部被当成新记录。
                     long id = db.insert(t, "csv|" + t.ts + "|" + t.cents + "|" + t.kind + "|"
                             + (t.merchant == null ? "" : t.merchant));
-                    if (id < 0) dup++;
-                    else added++;
+                    if (id < 0) {
+                        dup++;
+                    } else {
+                        usedIds.add(id);
+                        added++;
+                    }
                 }
                 if (p.skippedRows > 0) extra = "，跳过 " + p.skippedRows + " 行（退款/关闭/无金额）";
                 final String msg = "导入完成（" + p.format + "）：新增 " + added + " 条，重复跳过 " + dup + " 条"

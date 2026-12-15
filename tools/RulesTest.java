@@ -137,6 +137,12 @@ public class RulesTest {
         check("同一条通知重复投递指纹相同", fpA, Rules.fingerprint("com.tencent.mm", 1700000000000L, 1200L, 0));
         check("同分钟两笔同额指纹不同", fpA.equals(fpB), false);
 
+        System.out.println("\n== 界面文案不能当商户（对账实测：最近消息 / 回首页）");
+        check("来自最近消息 → 不算商户", Rules.findMerchant("支付成功 14.00元 来自最近消息"), "");
+        check("给回首页 → 不算商户", Rules.findMerchant("支付成功 ¥14.00 给回首页"), "");
+        Rules.Result uiR = Rules.parse("com.tencent.mm", "最近消息", "支付成功 ¥14.00 来自最近消息");
+        check("通知仍能拿到金额", uiR == null ? -1L : uiR.cents, 1400L);
+        check("商户为空而不是「最近消息」", uiR == null ? "NULL" : uiR.merchant, "");
         System.out.println("\n--------------------------------");
         System.out.println("PASS=" + pass + "  FAIL=" + fail);
         if (fail > 0) System.exit(1);
