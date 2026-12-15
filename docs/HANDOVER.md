@@ -9,11 +9,11 @@
 |---|---|
 | 项目 | 安卓自动记账 App「小账」 |
 | 仓库 | https://github.com/Shard472/auto-ledger （公开，MIT） |
-| 版本 | **1.6.0**（versionCode 23） |
+| 版本 | **1.7.0**（versionCode 24） |
 | 最新提交 | `8a9a11d` |
-| Release | `v1.3.3` 已打 tag，APK 95,417 字节，SHA-256 `E78436A0…897B98B8` |
+| Release | 已发布 `v1.3.2`；最新 tag `v1.5.1`；当前源码 **1.7.0**，APK 12,493,674 字节，SHA-256 `BC37FCF1…305F4A94` |
 | 代码量 | 11 个源文件 / 3,923 行 Java；4 个测试文件 / 406 行 |
-| 测试 | 150 条断言全过（Rules 65 / CSV 30 / Excel 23 / 读屏 15 / OCR 17） |
+| 测试 | 169 条断言全过（Rules 65 / CSV 30 / Excel 23 / 读屏 15 / OCR 36） |
 | 打包 | 纯 Java，**不用 Gradle**，脚本直接调 Android SDK 工具链 |
 
 ## 1. 硬约束（不要擅自改）
@@ -76,6 +76,8 @@ powershell -File tools\fetch_mlkit.ps1   # 首次：下载离线 OCR 引擎到 E
 .\build.bat                    # 或 powershell -File .\build.ps1
 ```
 
+> 截图识别分两种输入：**支付成功页**（单笔 → 确认弹窗）和**账单列表**（多笔 → 逐行识别、逐笔勾选后入账；顶部「支出/收入」汇总行丢弃）。账单解析依赖 ML Kit 每行的 boundingBox 聚合行，不能按文字块顺序配对，改 `OcrParser.parseBill` 时务必保留坐标逻辑。
+
 > 截图识别依赖 Google ML Kit 的离线中文模型（打包进 APK，无需 Gradle/Play 服务/联网）。默认只打 rm64-v8a + rmeabi-v7a；装 x86_64 模拟器调试时：powershell -File .\build.ps1 -Abis 'arm64-v8a,armeabi-v7a,x86_64'（APK 约 16.6 MB）。
 
 `build.ps1` 做的事：
@@ -119,7 +121,7 @@ javac -encoding UTF-8 -d E:\t4 src\com\dsh\autoledger\Rules.java src\com\dsh\aut
 java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
 ```
 
-当前基线：**Rules 65 / CSV 30 / Excel 23 / 读屏 15 / OCR 17 = 150 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
+当前基线：**Rules 65 / CSV 30 / Excel 23 / 读屏 15 / OCR 36 = 169 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
 
 ## 5. 运行与手工验收
 

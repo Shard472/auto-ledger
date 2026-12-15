@@ -500,18 +500,79 @@ public class MainActivity extends Activity {
 
     /** 右下角「+」：手动记账 / 截图识别 / 导入账单（Excel、CSV） */
     private void showAddMenu() {
-        final String[] items = {"手动记一笔", "截图识别（支付成功截图）", "导入账单（Excel / CSV）"};
+        final AlertDialog[] holder = new AlertDialog[1];
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        Ui.pad(root, this, 18, 16, 18, 6);
+
+        root.addView(Ui.tv(this, "记一笔 / 导入", 18, Ui.TEXT, true));
+        TextView sub = Ui.tv(this, "选一种方式把账记下来", 11, Ui.HINT, false);
+        Ui.pad(sub, this, 0, 2, 0, 12);
+        root.addView(sub);
+
+        root.addView(menuRow("＋", "手动记一笔", "自己填金额、分类、商户、时间",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (holder[0] != null) holder[0].dismiss();
+                        showTxnDialog(null);
+                    }
+                }, holder));
+        root.addView(menuRow("▤", "截图识别", "支付成功页 / 账单列表截图，逐笔识别后勾选导入",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (holder[0] != null) holder[0].dismiss();
+                        pickImage();
+                    }
+                }, holder));
+        root.addView(menuRow("↓", "导入账单", "微信 Excel、支付宝 CSV 账单文件",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (holder[0] != null) holder[0].dismiss();
+                        doImport();
+                    }
+                }, holder));
+
         AlertDialog.Builder b = new AlertDialog.Builder(this);
-        b.setTitle("记一笔 / 导入");
-        b.setItems(items, new android.content.DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(android.content.DialogInterface dialog, int which) {
-                if (which == 0) showTxnDialog(null);
-                else if (which == 1) pickImage();
-                else doImport();
-            }
-        });
-        styledDialog(b);
+        b.setView(root);
+        b.setNegativeButton("取消", null);
+        holder[0] = styledDialog(b);
+    }
+
+    /** 菜单里的一行：彩色图标 + 标题 + 说明 + 箭头 */
+    private View menuRow(String glyph, String title, String desc,
+                         final View.OnClickListener onClick, final AlertDialog[] holder) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.pad(row, this, 12, 12, 12, 12);
+        row.setBackground(Ui.round(this, Ui.CARD2, 14));
+        LinearLayout.LayoutParams lp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        row.setLayoutParams(lp);
+
+        TextView icon = Ui.tv(this, glyph, 16, Ui.ACC, true);
+        icon.setGravity(Gravity.CENTER);
+        icon.setBackground(Ui.round(this, 0x267C9CFF, 12));
+        icon.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(38)));
+        row.addView(icon);
+
+        LinearLayout mid = new LinearLayout(this);
+        mid.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        mlp.leftMargin = dp(12);
+        mid.setLayoutParams(mlp);
+        mid.addView(Ui.tv(this, title, 15, Ui.TEXT, true));
+        mid.addView(Ui.tv(this, desc, 11, Ui.HINT, false));
+        row.addView(mid);
+
+        row.addView(Ui.tv(this, "›", 18, Ui.HINT, false));
+        row.setOnClickListener(onClick);
+        return row;
     }
 
     /** 账单列表分组：按天或按周 */
@@ -1414,7 +1475,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.6.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.7.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1712,7 +1773,7 @@ public class MainActivity extends Activity {
                     .addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<com.google.mlkit.vision.text.Text>() {
                         @Override
                         public void onSuccess(com.google.mlkit.vision.text.Text text) {
-                            onOcrDone(text.getText());
+                            onOcrDone(text);
                         }
                     })
                     .addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
@@ -1733,7 +1794,31 @@ public class MainActivity extends Activity {
         return x.length() > 160 ? x.substring(0, 160) + "…" : x;
     }
 
-    private void onOcrDone(String text) {
+    private static java.util.List<OcrParser.Line> ocrLines(com.google.mlkit.vision.text.Text text) {
+        java.util.List<OcrParser.Line> out = new java.util.ArrayList<OcrParser.Line>();
+        try {
+            for (com.google.mlkit.vision.text.Text.TextBlock block : text.getTextBlocks()) {
+                for (com.google.mlkit.vision.text.Text.Line line : block.getLines()) {
+                    android.graphics.Rect r = line.getBoundingBox();
+                    int top = r == null ? 0 : r.top;
+                    int bottom = r == null ? 0 : r.bottom;
+                    int left = r == null ? 0 : r.left;
+                    out.add(new OcrParser.Line(line.getText(), top, bottom, left));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private void onOcrDone(com.google.mlkit.vision.text.Text ot) {
+        String text = ot.getText();
+        // 账单列表截图（一图多笔）：按每行坐标聚成视觉行再配对，绝不把「支出/收入」汇总当交易
+        OcrParser.Bill bill = OcrParser.parseBill(ocrLines(ot));
+        if (bill.billLike && !bill.items.isEmpty()) {
+            showBillPreview(bill.items);
+            return;
+        }
         OcrParser.Hit h = OcrParser.parse(text);
         if (h.cents <= 0) {
             new AlertDialog.Builder(this)
@@ -1752,6 +1837,146 @@ public class MainActivity extends Activity {
         pre.category = db.resolveCategory(h.merchant, h.category);
         pre.note = "截图识别";
         showTxnDialog(pre, "截图识别结果", true);
+    }
+
+    /** 账单列表截图识别结果：逐笔列出、可勾选，确认后一笔一笔入账 */
+    private void showBillPreview(final java.util.List<OcrParser.Hit> items) {
+        final LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        Ui.pad(root, this, 18, 16, 18, 8);
+        root.addView(Ui.tv(this, "识别到 " + items.size() + " 笔交易", 17, Ui.TEXT, true));
+        TextView tip = Ui.tv(this, "勾选要导入的；每笔单独入账，不会用上面的汇总数", 11, Ui.HINT, false);
+        Ui.pad(tip, this, 0, 4, 0, 8);
+        root.addView(tip);
+
+        ScrollView sc = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        final java.util.List<android.widget.CheckBox> boxes = new java.util.ArrayList<android.widget.CheckBox>();
+        for (int i = 0; i < items.size(); i++) {
+            final OcrParser.Hit h = items.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            Ui.pad(row, this, 0, 7, 0, 7);
+            row.setBackground(Ui.round(this, Ui.CARD2, 10));
+
+            android.widget.CheckBox cb = new android.widget.CheckBox(this);
+            cb.setChecked(true);
+            cb.setPadding(0, 0, 0, 0);
+            boxes.add(cb);
+            row.addView(cb);
+
+            LinearLayout mid = new LinearLayout(this);
+            mid.setOrientation(LinearLayout.VERTICAL);
+            mid.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            mid.addView(Ui.tv(this, h.merchant, 13, Ui.TEXT, false));
+            String t = h.ts > 0 ? fullTime(h.ts) : "时间未识别（用当前时间）";
+            mid.addView(Ui.tv(this, h.kind == 1 ? "收入" : "支出", 10, Ui.HINT, false));
+            row.addView(mid);
+
+            row.addView(Ui.tv(this, (h.kind == 1 ? "+¥" : "-¥") + Ui.money(h.cents), 14,
+                    h.kind == 1 ? Ui.INC : Ui.EXP, true));
+
+            // 整行点击也能勾选
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    int idx = items.indexOf(h);
+                    android.widget.CheckBox b = boxes.get(idx);
+                    b.setChecked(!b.isChecked());
+                }
+            });
+            LinearLayout.LayoutParams rlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = dp(2);
+            list.addView(row, rlp);
+        }
+        sc.addView(list);
+        root.addView(sc, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.min(dp(360), dp(70) * items.size())));
+
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setView(root);
+        b.setNegativeButton("取消", null);
+        b.setPositiveButton("导入选中", null);
+        final AlertDialog d = styledDialog(b);
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                java.util.List<OcrParser.Hit> chosen = new java.util.ArrayList<OcrParser.Hit>();
+                for (int i = 0; i < items.size(); i++) {
+                    if (boxes.get(i).isChecked()) chosen.add(items.get(i));
+                }
+                if (chosen.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "至少勾选一笔", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                d.dismiss();
+                int dups = 0;
+                for (OcrParser.Hit h : chosen) {
+                    long ts = h.ts > 0 ? h.ts : System.currentTimeMillis();
+                    if (db.findNearbyTxn(h.cents, h.kind, ts - 180000L, ts + 180000L) != null) dups++;
+                }
+                if (dups > 0) {
+                    final java.util.List<OcrParser.Hit> sel = chosen;
+                    final int dcount = dups;
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("发现 " + dcount + " 条疑似重复")
+                            .setMessage("勾选的交易里有 " + dcount + " 笔和账本已有记录同金额、时间相差不到 3 分钟。")
+                            .setPositiveButton("跳过重复", new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(android.content.DialogInterface x, int w) {
+                                    importBillRows(sel, false);
+                                }
+                            })
+                            .setNeutralButton("全部记入", new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(android.content.DialogInterface x, int w) {
+                                    importBillRows(sel, true);
+                                }
+                            })
+                            .setNegativeButton("取消", null)
+                            .show();
+                } else {
+                    importBillRows(chosen, false);
+                }
+            }
+        });
+    }
+
+    /** 逐笔入账（来自账单截图）；forceAll=true 表示重复的也照样记 */
+    private void importBillRows(java.util.List<OcrParser.Hit> rows, boolean forceAll) {
+        int added = 0;
+        int skipped = 0;
+        java.util.Set<Long> batch = new java.util.HashSet<Long>();
+        for (OcrParser.Hit h : rows) {
+            long ts = h.ts > 0 ? h.ts : System.currentTimeMillis();
+            if (!forceAll) {
+                Txn near = db.findNearbyTxn(h.cents, h.kind, ts - 180000L, ts + 180000L);
+                if (near != null && !batch.contains(near.id)) {
+                    skipped++;
+                    continue;
+                }
+            }
+            Txn t = new Txn();
+            t.ts = ts;
+            t.cents = h.cents;
+            t.kind = h.kind;
+            t.merchant = h.merchant;
+            t.category = db.resolveCategory(h.merchant, h.category);
+            t.note = "截图识别";
+            t.source = 2;
+            long id = db.insertForced(t);
+            if (id > 0) {
+                batch.add(id);
+                added++;
+            }
+        }
+        Notify.checkBudget(MainActivity.this, db);
+        renderTab();
+        Toast.makeText(this, "已导入 " + added + " 笔" + (skipped > 0 ? "，跳过重复 " + skipped + " 笔" : ""),
+                Toast.LENGTH_LONG).show();
     }
 
     private void exportTo(Uri uri) {
@@ -2153,7 +2378,7 @@ public class MainActivity extends Activity {
                     db.rememberMerchant(t.merchant, t.category);
                 }
                 if (!editing) {
-                    t.source = 1;
+                    t.source = fromOcr ? 2 : 1;
                     // 截图识别：同金额 + 3 分钟内已有记录 → 先问用户要不要去重
                     Txn near = fromOcr ? db.findNearbyTxn(cents, t.kind, t.ts - 180000L, t.ts + 180000L) : null;
                     if (near != null) {

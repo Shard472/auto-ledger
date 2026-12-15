@@ -56,6 +56,69 @@ public class OcrParserTest {
         OcrParser.Hit h6 = OcrParser.parse("   ");
         check("金额为 0", h6.cents, 0L);
 
+        System.out.println("\n== 账单列表截图（一图多笔，按坐标配对）");
+        // 复刻真实截图里 ML Kit 的输出：先出左列的名称和日期，金额块排在最后
+        java.util.List<OcrParser.Line> ls = new java.util.ArrayList<OcrParser.Line>();
+        ls.add(new OcrParser.Line("11:00", 0, 40, 100));
+        ls.add(new OcrParser.Line("账单", 120, 160, 450));
+        ls.add(new OcrParser.Line("2026年12月", 300, 340, 60));
+        ls.add(new OcrParser.Line("支出¥97.80 收入¥33.00", 300, 340, 600));
+        String[] names = {"示例汉堡店", "扫二维码付款-给示例甲", "转账-转给示例乙", "二维码收款-来自示例丙",
+                "示例奶茶店", "扫二维码付款-给示例丁", "示例助学", "示例教育超市"};
+        int[] amts = {-1800, -260, -600, 3300, -200, -6600, -20, -300};
+        String[] dates = {"12月13日 17:58", "12月12日 14:16", "12月12日 12:55", "12月12日 12:55",
+                "12月12日 12:27", "12月12日 12:21", "12月11日 18:19", "12月10日 19:00"};
+        int y = 420;
+        for (int i = 0; i < names.length; i++) {
+            ls.add(new OcrParser.Line(names[i], y, y + 40, 60));
+            ls.add(new OcrParser.Line(dates[i], y + 45, y + 85, 60));
+            y += 120;
+        }
+        for (int i = 0; i < amts.length; i++) {
+            int ay = 420 + i * 120;
+            String s = (amts[i] > 0 ? "+" : "-") + String.format("%.2f", Math.abs(amts[i]) / 100.0);
+            ls.add(new OcrParser.Line(s, ay, ay + 40, 800));
+        }
+        OcrParser.Bill bill = OcrParser.parseBill(ls);
+        check("识别为账单列表", bill.billLike, true);
+        check("笔数", bill.items.size(), 8);
+        check("第1笔商户", bill.items.get(0).merchant, "示例汉堡店");
+        check("第1笔金额", bill.items.get(0).cents, 1800L);
+        check("第1笔方向", bill.items.get(0).kind, 0);
+        check("第4笔是收入", bill.items.get(3).kind, 1);
+        check("第4笔金额", bill.items.get(3).cents, 3300L);
+        check("第4笔商户", bill.items.get(3).merchant, "二维码收款-来自示例丙");
+        check("汇总行没被当成交易", bill.items.size() == 8, true);
+        java.text.SimpleDateFormat bf = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm");
+        check("时间带年份", bf.format(new java.util.Date(bill.items.get(0).ts)), "2026-12-13 17:58");
+        check("第2笔时间", bf.format(new java.util.Date(bill.items.get(1).ts)), "2026-12-12 14:16");
+        check("示例奶茶店=餐饮", bill.items.get(4).category, "餐饮");
+        check("示例教育超市=购物", bill.items.get(7).category, "购物");
+
+        System.out.println("\n== 商户名和金额在同一行");
+        java.util.List<OcrParser.Line> ls2 = new java.util.ArrayList<OcrParser.Line>();
+        ls2.add(new OcrParser.Line("2026年12月", 100, 140, 60));
+        ls2.add(new OcrParser.Line("支出¥28.30 收入¥0.00", 100, 140, 600));
+        ls2.add(new OcrParser.Line("美团 -28.30", 200, 240, 60));
+        ls2.add(new OcrParser.Line("12月15日 17:03", 245, 285, 60));
+        ls2.add(new OcrParser.Line("示例书店 -46.15", 320, 360, 60));
+        ls2.add(new OcrParser.Line("12月14日 15:52", 365, 405, 60));
+        OcrParser.Bill bill2 = OcrParser.parseBill(ls2);
+        check("笔数", bill2.items.size(), 2);
+        check("第1笔商户", bill2.items.get(0).merchant, "美团");
+        check("第1笔金额", bill2.items.get(0).cents, 2830L);
+        check("第2笔商户", bill2.items.get(1).merchant, "示例书店");
+        check("第2笔金额", bill2.items.get(1).cents, 4615L);
+
+        System.out.println("\n== 支付成功页不应被判成账单列表");
+        java.util.List<OcrParser.Line> ls3 = new java.util.ArrayList<OcrParser.Line>();
+        ls3.add(new OcrParser.Line("支付成功", 100, 160, 60));
+        ls3.add(new OcrParser.Line("¥199.00", 200, 280, 60));
+        ls3.add(new OcrParser.Line("收款方", 320, 360, 60));
+        ls3.add(new OcrParser.Line("测试旗舰店", 380, 430, 60));
+        ls3.add(new OcrParser.Line("2026-12-14 15:30:22", 600, 640, 60));
+        OcrParser.Bill notBill = OcrParser.parseBill(ls3);
+        check("不是账单列表", notBill.billLike, false);
         System.out.println("\n--------------------------------");
         System.out.println("PASS=" + pass + "  FAIL=" + fail);
         if (fail > 0) System.exit(1);
