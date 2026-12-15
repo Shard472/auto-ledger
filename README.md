@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| 版本 | 1.8.2（versionCode 29） |
+| 版本 | 1.8.3（versionCode 30） |
 | 包名 | `com.dsh.autoledger` |
 | 系统 | Android 8.0+（API 26），targetSdk 34 |
 | 体积 | 约 11.9 MB（含离线 OCR 引擎与中文模型） |
@@ -216,6 +216,7 @@ auto-ledger/
 │  ├─ Csv.java                  CSV 导入导出 + 表头识别（纯 Java）
 │  ├─ Xlsx.java                 xlsx 读取（纯 Java，解 zip + OOXML）
 │  ├─ Db.java                   SQLite 存储 + 商户记忆
+│  ├─ ImportPlanner.java        导入配对计划（纯 Java，可单测）
 │  ├─ Notify.java               预算提醒 + 记账确认提示
 │  ├─ Txn.java                  数据结构
 │  └─ Ui.java                   配色与控件工具
@@ -253,9 +254,13 @@ java -Dfile.encoding=UTF-8 -cp E:\t5 OcrParserTest
 # 商户名纠错
 javac -encoding UTF-8 -d E:\t6 src\com\dsh\autoledger\MerchantFix.java tools\MerchantFixTest.java
 java -Dfile.encoding=UTF-8 -cp E:\t6 MerchantFixTest
+
+# 导入配对
+javac -encoding UTF-8 -d E:\t7 src\com\dsh\autoledger\Txn.java src\com\dsh\autoledger\ImportPlanner.java tools\ImportPlannerTest.java
+java -Dfile.encoding=UTF-8 -cp E:\t7 ImportPlannerTest
 ```
 
-当前：**Rules 69 / CSV 30 / Excel 23 / 读屏 19 / OCR 59 / 商户纠错 23，共 223 条断言，全过。**
+当前：**Rules 69 / CSV 32 / Excel 23 / 读屏 19 / OCR 73 / 商户纠错 23 / 导入配对 52，共 291 条断言，全过。**
 
 ## 十四、验证记录
 
@@ -263,8 +268,8 @@ java -Dfile.encoding=UTF-8 -cp E:\t6 MerchantFixTest
 
 | 项 | 证据 |
 |---|---|
-| 构建 | `aapt2 → javac(12 个源文件) → d8 → zipalign → apksigner` 全绿，APK 12,497,769 字节 |
-| 版本 | `aapt2 dump badging` → versionCode=29, versionName=1.8.2 |
+| 构建 | `aapt2 → javac(14 个源文件) → d8 → zipalign → apksigner` 全绿，APK 12,501,864 字节 |
+| 版本 | `aapt2 dump badging` → versionCode=30, versionName=1.8.3 |
 | 通知监听 | `dumpsys notification` 显示服务已绑定，`onNotificationPosted` 收到并解析 |
 | 自动记账 | 模拟支付通知 → 入库 `19.90 餐饮(瑞幸)`、`35.50 交通(滴滴)`、`88.00 收入(收款到账)` |
 | 噪声过滤 | 「验证码 123456」类通知被丢弃，未入库 |
@@ -301,6 +306,8 @@ java -Dfile.encoding=UTF-8 -cp E:\t6 MerchantFixTest
 | 商户名按账本纠错（1.8.2） | 用真实账单截图测：OCR 认错的 3 行被按账本自动改回——「示例忧品超市」→「示例优品超市」、「…给示例小吃……」→账本里的全名、「转账-给示例乙」→带后缀标准名；每行标「已按账本纠正，原识别为…」，可点开再确认 |
 | 金额二次复核（1.8.2） | 右侧金额列放大 2 倍重识别：真实截图 18 行两次数值一致（0 误报）；单测模拟第一次把 3.00 认成 5.00 → 该行标「放大复核读到 -¥3.00，与上面金额不一致」，并记录两次值 |
 | 金额符号/标签（1.8.2） | 单测：全角＋－／数学减号 − 能正确识别；实付/支付金额/合计 优先于原价/优惠/订单金额；「优惠合计」不会被当实付 |
+| 导入配对（1.8.3） | `ImportPlannerTest` 覆盖报告里的分批矩阵：A→B、A→A+B、A+B 两次、正反序、预置自动记录 +123/+120123/+0；全部保留两笔、逐笔核对商户；稳定交易号优先，文件记录不互相配对，商户冲突不覆盖 |
+| 截图退款按钮（1.8.3） | 单测：`-17.23` + 支付成功，追加「申请退款」「查看退款详情」「对订单有疑惑」等仍为支出；明确退款到账仍为收入；金额符号和状态冲突时标「收支方向请核对」 |
 | 入口菜单改版（1.7.0） | 点「+」：标题 + 副标题 + 三张带图标/说明/箭头的卡片（手动记一笔 / 截图识别 / 导入账单） |
 | 逐笔修改（1.7.1） | 预览里把「示例教教育超市」改成 `TianXing`、金额 3.00→3.50、分类选「购物」→ 导入后该笔为 `350 / 支出 / 购物 / TianXing`，其余 7 笔不变 |
 | 导入配对（1.7.2） | 已有手动/截图记录时导入账单：同额同向 3 分钟内的行会配对补全、不新增；同一份账单里两笔同额交易（隔 30 秒）仍各自入账，不会被并成一条；重复导入同一份账单全跳过 | 同一份 18 行 CSV 导第二次：弹「发现 18 条重复」→ 选「跳过重复」仍 20 条 |

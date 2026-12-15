@@ -28,6 +28,13 @@ public final class Rules {
     /** 弱信号：词本身方向不明确，但足以说明这是一条支付类通知 */
     private static final String[] WEAK = {"支付", "付款", "转账", "汇款"};
 
+    /** 页面上的退款操作按钮 / 失败提示：有「退款」字样，但不代表真的退款到账 */
+    private static final String[] KIND_UI_NOISE = {
+            "申请退款/售后", "查看退款详情", "退款详情", "退款申请", "申请退款", "申请售后", "售后申请",
+            "退款说明", "退款规则", "退款政策", "退款进度", "查看退款", "退款中", "退款失败",
+            "退款未成功", "退款关闭", "退款审核中", "退款处理中", "退货退款", "退款退货", "退款/售后"
+    };
+
     /** 明显不是记账通知的内容，直接丢弃（仅在没有强支付动词时才生效） */
     private static final String[] NOISE = {
             "验证码", "登录", "版本更新", "升级提醒", "优惠券", "活动", "领券", "抽奖",
@@ -166,11 +173,44 @@ public final class Rules {
 
     // ---------------- 收支方向 ----------------
 
+    /** 去掉商户标签和退款操作按钮，避免按钮文案被当成收支方向。 */
+    static String cleanKindText(String text) {
+        String t = text == null ? "" : text;
+        t = t.replace("收款方", "").replace("收款人", "").replace("收款账户", "");
+        for (String w : KIND_UI_NOISE) t = t.replace(w, "");
+        return t;
+    }
+
+    static boolean hasIncomeSignal(String text) {
+        String t = cleanKindText(text);
+        for (String w : INC_STRONG) if (t.contains(w)) return true;
+        return false;
+    }
+
+    static boolean hasExpenseSignal(String text) {
+        String t = cleanKindText(text);
+        for (String w : EXP_STRONG) if (t.contains(w)) return true;
+        return false;
+    }
+
+    /**
+     * 明确的退款到账/退款成功记录。只是页面上的「申请退款」「查看退款详情」等按钮不算。
+     */
+    static boolean hasRefundSuccess(String text) {
+        String t = cleanKindText(text);
+        if (t.contains("退款成功") || t.contains("退款到账") || t.contains("退款已到账")
+                || t.contains("退款已完成") || t.contains("已退款") || t.contains("退款已退回")) {
+            return true;
+        }
+        return (t.contains("退款") || t.contains("退回"))
+                && (t.contains("到账") || t.contains("入账") || t.contains("已退"));
+    }
+
     public static int guessKind(String text) {
         if (text == null) return 0;
         // 收入信号先判：退款/到账会被「消费」这类词抢走，所以放在前面。
-        // 「收款方」「收款人」是商户标签，不是收入，先摘掉。
-        String t = text.replace("收款方", "").replace("收款人", "").replace("收款账户", "");
+        // 操作按钮（申请退款/查看退款详情）已在 cleanKindText 里摘掉。
+        String t = cleanKindText(text);
         for (String w : INC_STRONG) if (t.contains(w)) return 1;
         for (String w : EXP_STRONG) if (t.contains(w)) return 0;
         return 0;

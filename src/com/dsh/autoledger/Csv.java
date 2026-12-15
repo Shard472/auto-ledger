@@ -106,6 +106,7 @@ public final class Csv {
         int iNote = col(header, "商品", "商品说明", "备注", "摘要", "商品名称");
         int iStatus = col(header, "交易状态", "当前状态", "状态");
         int iCategory = col(header, "交易分类", "分类");
+        int iTradeNo = col(header, "交易单号", "交易订单号", "交易号");
         int iMillis = col(header, "时间戳(ms)", "时间戳");
 
         boolean hasTime = iDateTime >= 0 || iDate >= 0 || iClock >= 0;
@@ -174,6 +175,7 @@ public final class Csv {
             String merchant = at(row, iMerchant);
             String note = at(row, iNote);
             String csvCategory = at(row, iCategory);
+            String tradeNo = at(row, iTradeNo);
 
             Txn t = new Txn();
             t.ts = ts;
@@ -181,6 +183,7 @@ public final class Csv {
             t.kind = kind;
             t.merchant = merchant;
             t.note = note;
+            t.tradeNo = tradeNo;
             t.source = 2;
             t.srcCat = csvCategory;
             t.category = Rules.guessCategory(merchant, csvCategory + " " + note, kind);

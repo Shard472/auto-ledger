@@ -1,7 +1,7 @@
 # 小账 · 项目交接文档
 
 > 给接手的 AI / 开发者：读完这一份就能继续开发、构建、测试、发版。
-> 最后更新：2026-12-12
+> 最后更新：2026-12-15
 
 ## 0. 现状一眼
 
@@ -9,11 +9,11 @@
 |---|---|
 | 项目 | 安卓自动记账 App「小账」 |
 | 仓库 | https://github.com/Shard472/auto-ledger （公开，MIT） |
-| 版本 | **1.8.2**（versionCode 29） |
-| 最新提交 | `8a9a11d` |
-| Release | 已发布 `v1.3.2`；最新 tag `v1.5.1`；当前源码 **1.8.2**，APK 12,497,769 字节，SHA-256 `924679EC…56C73E78` |
-| 代码量 | 11 个源文件 / 3,923 行 Java；4 个测试文件 / 406 行 |
-| 测试 | 223 条断言全过（Rules 69 / CSV 30 / Excel 23 / 读屏 19 / OCR 59 / 商户纠错 23）；无障碍通知、截图识别为模拟器实测 |
+| 版本 | **1.8.3**（versionCode 30） |
+| 最新提交 | 当前工作区基于 `3012499`；1.8.3 改动尚未提交 |
+| Release | 已发布 `v1.3.2` / `v1.5.1`；`v1.8.2` 未发；当前源码 **1.8.3**，APK 12,501,864 字节，SHA-256 `C9C124FE…5CCB4E` |
+| 代码量 | 14 个源文件 / 6,233 行 Java；7 个测试文件 / 998 行 |
+| 测试 | 291 条断言全过（Rules 69 / CSV 32 / Excel 23 / 读屏 19 / OCR 73 / 商户纠错 23 / 导入配对 52）；无障碍通知、截图识别为历史模拟器实测，1.8.3 新增逻辑以纯 Java 单测覆盖 |
 | 打包 | 纯 Java，**不用 Gradle**，脚本直接调 Android SDK 工具链 |
 
 ## 1. 硬约束（不要擅自改）
@@ -78,8 +78,8 @@ powershell -File tools\fetch_mlkit.ps1   # 首次：下载离线 OCR 引擎到 E
 
 > 截图识别分两种输入：**支付成功页**（单笔 → 确认弹窗）和**账单列表**（多笔 → 逐行识别、逐笔勾选；点任意一行可在导入前改商户/金额/收支/分类，然后逐笔入账；顶部「支出/收入」汇总行丢弃）。
 
-> **截图识别（1.8.2 起，改前先看）**：① 顶部「支出/收入合计」只跳过，**绝不入账、也绝不当校验/回填依据**（截图可能没截全，用户明确要求过）；② 商户名调 `MerchantFix.fix(ocr, memory, history)` 对齐账本，只做高置信匹配（相同/截断前缀/包含/编辑距离≤1）；③ 金额做「右列放大 2 倍二次识别」，`OcrParser.recheckAmounts` 两次不一致才标 `altCents`；OCR 行置信度对数字 3/5 不敏感，别指望它兜底；④ 改完跑 `OcrParserTest`(59) + `MerchantFixTest`(23)。
-> **导入配对规则（1.7.2 起，改前先看）**：账单行优先按「同秒+同额+同向」跳过（重复导入幂等）；否则找 ±3 分钟内同额同向、且未被本次导入占用的任意来源记录（自动/手动/截图导入）做补全（商户/分类/空备注），不再重复新增；本次新插入的行也进 `usedIds`，所以同一份账单里两笔同额交易不会被并成一条。`enrich` 不覆盖已有备注。账单解析依赖 ML Kit 每行的 boundingBox 聚合行，不能按文字块顺序配对，改 `OcrParser.parseBill` 时务必保留坐标逻辑。
+> **截图识别（1.8.2 起，改前先看）**：① 顶部「支出/收入合计」只跳过，**绝不入账、也绝不当校验/回填依据**（截图可能没截全，用户明确要求过）；② 商户名调 `MerchantFix.fix(ocr, memory, history)` 对齐账本，只做高置信匹配（相同/截断前缀/包含/编辑距离≤1）；③ 金额做「右列放大 2 倍二次识别」，`OcrParser.recheckAmounts` 两次不一致才标 `altCents`；OCR 行置信度对数字 3/5 不敏感，别指望它兜底；④ 改完跑 `OcrParserTest`(73) + `MerchantFixTest`(23)。
+> **导入配对规则（1.8.3 起，改前先看）**：统一由 `ImportPlanner` 生成一份计划，预览和写入共用。顺序：稳定交易号（`trade_no`）→ 同秒+同额+同向且商户不冲突（占用 ID 并安全补全）→ 同文件完全重复行跳过 → ±3 分钟同额同向但只与自动/手动/截图来源配对（**文件导入记录绝不互配**）→ 新增。商户冲突不自动合并、不覆盖原商户；来源不明的记录不参与时间窗配对；精确命中也占用 ID。`Db.enrichImport` 只补空商户，不覆盖已有不同商户。账单解析依赖 ML Kit 每行的 boundingBox 聚合行，不能按文字块顺序配对，改 `OcrParser.parseBill` 时务必保留坐标逻辑。
 
 > 截图识别依赖 Google ML Kit 的离线中文模型（打包进 APK，无需 Gradle/Play 服务/联网）。默认只打 rm64-v8a + rmeabi-v7a；装 x86_64 模拟器调试时：powershell -File .\build.ps1 -Abis 'arm64-v8a,armeabi-v7a,x86_64'（APK 约 16.6 MB）。
 
@@ -122,9 +122,13 @@ java -Dfile.encoding=UTF-8 -cp E:\t3 XlsxTest E:\xlsxtest
 # 读屏解析
 javac -encoding UTF-8 -d E:\t4 src\com\dsh\autoledger\Rules.java src\com\dsh\autoledger\ScreenParser.java tools\ScreenParserTest.java
 java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
+
+# 导入配对（纯 Java）
+javac -encoding UTF-8 -d E:\t5 src\com\dsh\autoledger\Txn.java src\com\dsh\autoledger\ImportPlanner.java tools\ImportPlannerTest.java
+java -Dfile.encoding=UTF-8 -cp E:\t5 ImportPlannerTest
 ```
 
-当前基线：**Rules 69 / CSV 30 / Excel 23 / 读屏 19 / OCR 59 / 商户纠错 23 = 223 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
+当前基线：**Rules 69 / CSV 32 / Excel 23 / 读屏 19 / OCR 73 / 商户纠错 23 / 导入配对 52 = 291 条，全过**。改规则必须同步跑，且**只允许增加断言，不要为了过测试改断言期望值**（除非规则本身是有意变更）。
 
 ## 5. 运行与手工验收
 
@@ -206,15 +210,17 @@ $adb='E:\AndroidBuild\sdk\platform-tools\adb.exe'
 收入 8 类：工资 转账 红包 退款 报销 理财 收入 其他。
 词表在 `Rules.CATEGORY_WORDS` / `Rules.INCOME_WORDS`；商户记忆表 `merchant_rule` 由用户手动改分类时写入，重算（重新分类）时优先使用。
 
-## 7. 数据库（DB version 3）
+## 7. 数据库（DB version 4）
 
 文件：`/data/data/com.dsh.autoledger/databases/ledger.db`
 
 ```
-txn(id, ts, cents, kind, category, merchant, note, source, raw, src_cat, fp)
-    kind: 0=支出 1=收入;  source: 0=自动 1=导入 2=手动
+txn(id, ts, cents, kind, category, merchant, note, source, raw, src_cat, trade_no, fp)
+    kind: 0=支出 1=收入;  source: 0=自动 1=手动 2=导入
     金额一律整数分（cents），避免浮点误差
     src_cat: 支付宝/微信账单自带的原始分类（重算时参与、只做加法不降级）
+    trade_no: 稳定交易号（微信交易单号 / 支付宝交易订单号）
+    raw: csv:=文件导入；ocr:=截图；screen:=读屏
     fp: 去重指纹
 rawlog(id, ts, pkg, title, body, matched, reason)     抓取日志，最多 500 条
 merchant_rule(id, merchant, category, updated)        商户记忆
@@ -249,6 +255,7 @@ merchant_rule(id, merchant, category, updated)        商户记忆
 
 - 通知被关闭/折叠/改文案、App 被系统强杀时会漏记；
 - 读屏依赖微信/支付宝「支付成功」页的文本结构，App 改版可能失效（需要真机页面文字来校准 `ScreenParser`）；
+- 导入配对时商户冲突不自动合并（保留为两笔），来源不明的记录不参与时间窗配对；稳定交易号只有新导入的数据才有，老数据仍靠时间/金额/商户精确匹配；
 - 无障碍服务被某些系统杀掉后要手动重开；「强行停止」本应用会让监听失效直到重开；
 - 全额退款/交易关闭的单据不入账，账本合计与官方账单有差（这是有意设计，可用 `src_cat` 与 `status` 调整）；
 - 无云同步、无备份恢复入口（只有导出 CSV）；未上架商店；只有 Android。
@@ -264,9 +271,9 @@ merchant_rule(id, merchant, category, updated)        商户记忆
 
 ## 11. 接手检查清单
 
-- [ ] `git clone https://github.com/Shard472/auto-ledger`，确认 HEAD = `8a9a11d` 或更新
+- [ ] `git clone https://github.com/Shard472/auto-ledger`，确认 HEAD = `3012499` 或更新
 - [ ] 装工具链（§3.1），`python tools\make_icon.py`，`.\build.bat` 出包
-- [ ] 跑四套测试，确认 119 条全过
+- [ ] 跑全部测试，确认 291 条全过
 - [ ] 模拟器装包、开三权限、发一条假通知，看到列表里出现记录
 - [ ] 装假微信 App 验证读屏链路
 - [ ] 做**一处**小改动 → 构建 → 装机验证 → 提交（先小步，别一次改多处）
@@ -293,6 +300,8 @@ d018349 1.1.0: 账单按周分组、周趋势柱状图、预算按净额、跨�
 | 路径 | 说明 |
 |---|---|
 | `D:\DeepSeek Harness 工作区\auto-ledger-backup-20261210.bundle` | 历史备份（清洗前），仅本机 |
+| `D:\DeepSeek Harness 工作区\sessions\小账\app-release-v1.8.2.apk` | 旧版 1.8.2 APK（构建 1.8.3 前另存） |
+| `D:\DeepSeek Harness 工作区\sessions\20261215-小账复查\auto-ledger-backup-125650` | 1.8.3 改动前完整仓库备份 |
 | `E:\fakewx` | 假微信测试 App 源码与 APK，仅本机 |
 | `E:\AndroidBuild` | 工具链 + 模拟器 AVD |
 

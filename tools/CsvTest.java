@@ -62,6 +62,7 @@ public class CsvTest {
         check("方向", t0.kind, 0);
         check("时间", t0.ts > 0, true);
         check("来源=导入", t0.source, 2);
+        check("微信交易单号", t0.tradeNo, "1001");
         Txn t2 = w.items.get(2);
         check("收入方向", t2.kind, 1);
         check("收入分类=转账", t2.category, "转账");
@@ -75,6 +76,7 @@ public class CsvTest {
         check("地铁=交通", a.items.get(1).category, "交通");
         check("地铁金额", a.items.get(1).cents, 600L);
         check("转账=收入", a.items.get(2).kind, 1);
+        check("支付宝交易订单号", a.items.get(0).tradeNo, "3001");
 
         System.out.println("\n== 部分退款：两条都要留下，净额才对");
         String partial = "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"

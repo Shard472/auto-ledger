@@ -41,6 +41,29 @@ public class OcrParserTest {
         check("金额", h3.cents, 10000L);
         check("方向=收入", h3.kind, 1);
 
+        System.out.println("\n== 退款按钮文字不能把支出翻成收入（复查报告）");
+        String base = "星砂店\n-17.23\n支付成功\n交易时间 2026年12月03日 11:35:01";
+        OcrParser.Hit b = OcrParser.parse(base);
+        check("基础金额", b.cents, 1723L);
+        check("基础方向=支出", b.kind, 0);
+        check("基础无方向冲突", b.kindUncertain, false);
+        String[] btns = {"申请退款", "查看退款详情", "对订单有疑惑", "支付方式 余额", "收款方 星砂店"};
+        for (int i = 0; i < btns.length; i++) {
+            OcrParser.Hit x = OcrParser.parse(base + "\n" + btns[i]);
+            check("「" + btns[i] + "」仍为支出", x.kind, 0);
+        }
+
+        System.out.println("\n== 明确的退款到账仍为收入，符号冲突要标出");
+        OcrParser.Hit r1 = OcrParser.parse("退款成功\n+17.23\n收款方\n测试旗舰店");
+        check("退款成功+正号→收入", r1.kind, 1);
+        check("退款成功+正号不冲突", r1.kindUncertain, false);
+        OcrParser.Hit r2 = OcrParser.parse("退款成功\n-17.23");
+        check("退款成功+负号：仍按退款收入", r2.kind, 1);
+        check("退款成功+负号：标方向冲突", r2.kindUncertain, true);
+        OcrParser.Hit r3 = OcrParser.parse("支付成功\n+17.23");
+        check("支付成功+正号：按符号判收入", r3.kind, 1);
+        check("支付成功+正号：标方向冲突", r3.kindUncertain, true);
+
         System.out.println("\n== 只有金额、没有商户和时间");
         OcrParser.Hit h4 = OcrParser.parse("支付成功\n¥9.90");
         check("金额", h4.cents, 990L);

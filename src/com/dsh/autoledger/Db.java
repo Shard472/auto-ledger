@@ -19,7 +19,7 @@ public class Db extends SQLiteOpenHelper {
     }
 
     private Db(Context c) {
-        super(c, "ledger.db", null, 3);
+        super(c, "ledger.db", null, 4);
     }
 
     @Override
@@ -35,6 +35,7 @@ public class Db extends SQLiteOpenHelper {
                 + "source INTEGER NOT NULL DEFAULT 0,"
                 + "raw TEXT NOT NULL DEFAULT '',"
                 + "src_cat TEXT NOT NULL DEFAULT '',"
+                + "trade_no TEXT NOT NULL DEFAULT '',"
                 + "fp TEXT NOT NULL DEFAULT '')");
         db.execSQL("CREATE INDEX idx_txn_ts ON txn(ts)");
         db.execSQL("CREATE INDEX idx_txn_fp ON txn(fp)");
@@ -67,6 +68,13 @@ public class Db extends SQLiteOpenHelper {
                 // 列已存在
             }
         }
+        if (oldV < 4) {
+            try {
+                db.execSQL("ALTER TABLE txn ADD COLUMN trade_no TEXT NOT NULL DEFAULT ''");
+            } catch (Throwable ignored) {
+                // 列已存在
+            }
+        }
     }
 
     // ---------- 写 ----------
@@ -91,6 +99,7 @@ public class Db extends SQLiteOpenHelper {
         cv.put("source", t.source);
         cv.put("raw", t.raw);
         cv.put("src_cat", t.srcCat == null ? "" : t.srcCat);
+        cv.put("trade_no", t.tradeNo == null ? "" : t.tradeNo);
         cv.put("fp", fp);
         return getWritableDatabase().insert("txn", null, cv);
     }
@@ -211,13 +220,37 @@ public class Db extends SQLiteOpenHelper {
     }
 
     /**
-     * 用账单里的信息补全一条已有记录（商户 / 分类 / 备注 / 原始分类）。
+     * 用截图 / 读屏里的信息补全一条已有记录（商户 / 分类 / 备注 / 原始分类）。
      * 时间故意不动：改了会让下次导入又把它当成新记录。
      */
     public void enrich(long id, String merchant, String category, String note, String srcCat) {
+        enrich(id, merchant, category, note, srcCat, true);
+    }
+
+    /**
+     * 导入补全：已有非空商户跟账单不一致时不能悄悄覆盖（可能是两笔同额交易）。
+     * 只有原商户为空或相同才写入；分类/备注仍按原有的安全规则补全。
+     */
+    public void enrichImport(long id, String merchant, String category, String note, String srcCat) {
+        enrich(id, merchant, category, note, srcCat, false);
+    }
+
+    private void enrich(long id, String merchant, String category, String note, String srcCat,
+                        boolean replaceMerchant) {
         try {
             android.content.ContentValues cv = new android.content.ContentValues();
-            if (merchant != null && !merchant.isEmpty()) cv.put("merchant", merchant);
+            if (merchant != null && !merchant.isEmpty()) {
+                boolean use = replaceMerchant;
+                if (!use) {
+                    String curMerchant = "";
+                    Cursor mc = getReadableDatabase().rawQuery(
+                            "SELECT merchant FROM txn WHERE id=?", new String[]{String.valueOf(id)});
+                    if (mc.moveToFirst()) curMerchant = mc.getString(0);
+                    mc.close();
+                    use = curMerchant == null || curMerchant.isEmpty() || curMerchant.equals(merchant);
+                }
+                if (use) cv.put("merchant", merchant);
+            }
             if (category != null && !category.isEmpty()) {
                 // 不降级：新分类是「其他」而原记录已有具体分类时，保留原来的
                 String cur = "";
@@ -295,8 +328,11 @@ public class Db extends SQLiteOpenHelper {
     public long findNearbyTxnId(long cents, int kind, long from, long to, java.util.Set<Long> excluded) {
         long id = -1;
         try {
+            // 文件导入记录（source=2 且 raw 以 csv: 开头）不能互相按时间窗配对；
+            // 只允许自动/手动/截图来源（截图新记录 raw 为 ocr:，旧记录 note 含「截图识别」）。
             Cursor c = getReadableDatabase().rawQuery(
                     "SELECT id FROM txn WHERE cents=? AND kind=? AND ts>=? AND ts<=? "
+                            + "AND (source IN (0,1) OR (source=2 AND (raw LIKE 'ocr:%' OR note LIKE '%截图识别%'))) "
                             + "ORDER BY (merchant<>'') DESC, ABS(ts-?) ASC",
                     new String[]{String.valueOf(cents), String.valueOf(kind),
                             String.valueOf(from), String.valueOf(to),
@@ -382,6 +418,8 @@ public class Db extends SQLiteOpenHelper {
         t.raw = c.getString(c.getColumnIndexOrThrow("raw"));
         int sci = c.getColumnIndex("src_cat");
         t.srcCat = sci < 0 ? "" : c.getString(sci);
+        int tni = c.getColumnIndex("trade_no");
+        t.tradeNo = tni < 0 ? "" : c.getString(tni);
         return t;
     }
 

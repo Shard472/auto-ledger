@@ -17,6 +17,7 @@ public final class OcrParser {
         public String merchant = "";
         public String category = "";
         public boolean uncertain;      // 金额行置信度偏低：弹窗里标「请核对」
+        public boolean kindUncertain;  // 金额符号和状态文案冲突：提示核对收支方向
         public long altCents;          // 放大复核读到的另一个金额（0=没复核/一致）
         public int altKind = -1;       // 放大复核读到的收支方向（-1=没复核）
         public int amtCenter;          // 金额行的纵向中心（像素），二次复核用
@@ -61,6 +62,9 @@ public final class OcrParser {
     private static final Pattern YEAR = Pattern.compile("(20\\d{2})\\s*年");
     private static final Pattern AMOUNT_TOKEN = Pattern.compile(
             "[¥￥]\\s*\\d[\\d,]*\\.\\d{1,2}|\\d[\\d,]*\\.\\d{1,2}\\s*元|\\d[\\d,]*\\.\\d{2}");
+    /** 带正负号的金额：-17.23 / -¥17.23 / +¥3.00（符号在货币符号前后都能认） */
+    private static final Pattern SIGNED_AMOUNT_TOKEN = Pattern.compile(
+            "([+-])\\s*[¥￥]?\\s*(\\d[\\d,]*\\.\\d{1,2})");
 
     /** ML Kit 的一行文字（带纵向坐标与置信度） */
     public static final class Line {
@@ -394,11 +398,55 @@ public final class OcrParser {
         long cents = findLabeledAmount(text);
         if (cents <= 0) cents = Rules.findCents(text);
         h.cents = cents > 0 ? cents : 0;
-        h.kind = Rules.guessKind(text);
+        decideKind(h, text, h.cents);
         h.merchant = findMerchant(text);
         h.ts = findTime(text);
         h.category = Rules.guessCategory(h.merchant, text, h.kind);
         return h;
+    }
+
+    /**
+     * 收支方向：明确退款到账/退款成功优先；否则看主金额符号；再否则看状态文案。
+     * 符号和状态冲突时仍给一个方向，但标 kindUncertain，让确认弹窗里提示核对。
+     */
+    private static void decideKind(Hit h, String text, long cents) {
+        int sign = amountSign(text, cents);
+        boolean refundSuccess = Rules.hasRefundSuccess(text);
+        boolean income = Rules.hasIncomeSignal(text);
+        boolean expense = Rules.hasExpenseSignal(text);
+
+        if (refundSuccess) {
+            h.kind = 1;
+            h.kindUncertain = sign < 0 || expense;
+        } else if (sign == 2) {
+            h.kind = Rules.guessKind(text);
+            h.kindUncertain = true;
+        } else if (sign == 1) {
+            h.kind = 1;
+            h.kindUncertain = expense;
+        } else if (sign == -1) {
+            h.kind = 0;
+            h.kindUncertain = income;
+        } else {
+            h.kind = Rules.guessKind(text);
+            h.kindUncertain = income && expense;
+        }
+    }
+
+    /**
+     * 主金额前面的符号：-1 支出、+1 收入、0 没有符号、2 同一金额出现互相矛盾的符号。
+     */
+    static int amountSign(String text, long cents) {
+        if (text == null || cents <= 0) return 0;
+        Matcher m = SIGNED_AMOUNT_TOKEN.matcher(normalize(text));
+        int found = 0;
+        while (m.find()) {
+            if (toCents(m.group(2)) != cents) continue;
+            int s = "-".equals(m.group(1)) ? -1 : 1;
+            if (found == 0) found = s;
+            else if (found != s) return 2;
+        }
+        return found;
     }
 
     /** 带 OCR 行信息：金额所在行置信度偏低时标 uncertain */

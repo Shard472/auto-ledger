@@ -1505,7 +1505,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.8.2 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.8.3 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1894,6 +1894,7 @@ public class MainActivity extends Activity {
         String title = "截图识别结果";
         if (h.correctedFrom != null && !h.correctedFrom.isEmpty()) title += "（商户已按账本纠正）";
         if (h.uncertain) title += "（金额请核对）";
+        if (h.kindUncertain) title += "（收支方向请核对）";
         showTxnDialog(pre, title, true);
     }
 
@@ -2010,6 +2011,9 @@ public class MainActivity extends Activity {
                     } else if (h.uncertain) {
                         mid.addView(Ui.tv(MainActivity.this, "⚠ 金额置信度低，请核对（3/5 这类数字易认错）", 10, Ui.EXP, false));
                     }
+                    if (h.kindUncertain) {
+                        mid.addView(Ui.tv(MainActivity.this, "⚠ 金额符号和页面状态冲突，收支方向请核对", 10, Ui.EXP, false));
+                    }
                     if (h.correctedFrom != null && !h.correctedFrom.isEmpty()) {
                         mid.addView(Ui.tv(MainActivity.this, "已按账本纠正，原识别为「" + h.correctedFrom + "」", 10, Ui.HINT, false));
                     }
@@ -2090,18 +2094,20 @@ public class MainActivity extends Activity {
 
     /**
      * 预览顶部说明。注意：不拿账单顶部「支出/收入合计」做校验——截图可能没截全，合计不一定等于可见明细之和。
-     * 只提示逐行的置信度低 / 已按账本纠正。
+     * 只提示逐行的金额置信度、方向冲突 / 已按账本纠正。
      */
     private static String billTip(OcrParser.Bill bill, java.util.List<OcrParser.Hit> items) {
-        boolean anyUncertain = false, anyFixed = false, anyAlt = false;
+        boolean anyUncertain = false, anyKind = false, anyFixed = false, anyAlt = false;
         for (OcrParser.Hit h : items) {
             if (h.altCents > 0) anyAlt = true;
             if (h.uncertain) anyUncertain = true;
+            if (h.kindUncertain) anyKind = true;
             if (h.correctedFrom != null && !h.correctedFrom.isEmpty()) anyFixed = true;
         }
         StringBuilder sb = new StringBuilder("勾选要导入的；点某一行可改商户 / 金额 / 分类，每笔单独入账");
         if (anyAlt) sb.append("\n⚠ 有行的金额「放大复核」与第一次不一致，已标出两次金额，请点开核对");
         else if (anyUncertain) sb.append("\n⚠ 带「金额置信度低」的行请重点核对（3/5 这类数字最容易认错）");
+        if (anyKind) sb.append("\n⚠ 有行的金额符号和页面状态冲突，收支方向请点开核对");
         if (anyFixed) sb.append("\n带「已按账本纠正」的行是照你账本里的商户名改的，可点开再确认");
         return sb.toString();
     }
@@ -2265,6 +2271,7 @@ public class MainActivity extends Activity {
             t.category = db.resolveCategory(h.merchant, h.category);
             t.note = "截图识别";
             t.source = 2;
+            t.raw = "ocr:bill";
             long id = db.insertForced(t);
             if (id > 0) {
                 batch.add(id);
@@ -2312,6 +2319,10 @@ public class MainActivity extends Activity {
                 }
                 final Csv.Parsed parsed = p;
                 final String ferr = err;
+                // 先按当前账本生成一份配对计划；后面的弹窗计数和真正写入都用这份结果，
+                // 避免「预览说跳过、写入时又按不同匹配结果处理」。
+                final ImportPlanner.Plan plan = (parsed == null || !parsed.error.isEmpty())
+                        ? null : ImportPlanner.plan(parsed.items, db.listAll(), false);
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -2321,20 +2332,17 @@ public class MainActivity extends Activity {
                                     Toast.LENGTH_LONG).show();
                             return;
                         }
-                        // 和账本已有记录重复的条数（同秒 + 同额 + 同方向）→ 问用户要不要去重
-                        int dups = 0;
-                        for (Txn t : parsed.items) {
-                            if (db.existsExact(t.ts, t.cents, t.kind)) dups++;
-                        }
+                        int dups = plan == null ? 0 : plan.duplicates;
                         if (dups > 0) {
                             new AlertDialog.Builder(MainActivity.this)
                                     .setTitle("发现 " + dups + " 条重复")
-                                    .setMessage("这份账单里有 " + dups + " 条与账本已有记录相同（同时间、同金额）。\n\n"
+                                    .setMessage("这份账单里有 " + dups + " 条与账本已有记录相同（同时间、同金额、同方向），"
+                                            + "或与账单里前面的行完全相同。\n\n"
                                             + "跳过重复：只导入新的；\n全部记入：重复的也照样各记一条。")
                                     .setPositiveButton("跳过重复（推荐）", new android.content.DialogInterface.OnClickListener() {
                                         @Override
                                         public void onClick(android.content.DialogInterface d, int w) {
-                                            runImport(parsed, false);
+                                            runImportPlan(parsed, plan);
                                         }
                                     })
                                     .setNeutralButton("全部记入", new android.content.DialogInterface.OnClickListener() {
@@ -2346,7 +2354,7 @@ public class MainActivity extends Activity {
                                     .setNegativeButton("取消", null)
                                     .show();
                         } else {
-                            runImport(parsed, false);
+                            runImportPlan(parsed, plan);
                         }
                     }
                 });
@@ -2354,72 +2362,66 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** 用户确认「全部记入」：重新按强制模式生成计划，不做任何去重。 */
     private void runImport(final Csv.Parsed p, final boolean forceAll) {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                int added = 0;
-                int dup = 0;
-                int enriched = 0;
-                String extra = "";
-                // 一次导入里，每条已有记录只能被一行账单配对；本次刚插入的行也不能再被后面的账单行配对
-                // （否则同一份账单里两笔同额交易会被并成一条）
-                final java.util.Set<Long> usedIds = new java.util.HashSet<Long>();
-                for (Txn t : p.items) {
-                    t.category = db.resolveCategory(t.merchant, t.category);
-                    if (forceAll) {
-                        long fid = db.insertForced(t);
-                        if (fid > 0) {
-                            usedIds.add(fid);
-                            added++;
-                        } else {
-                            dup++;
-                        }
-                        continue;
-                    }
-                    // 重复导入同一份账单：同一秒 + 同金额 + 同方向 → 跳过，保证重复导入幂等。
-                    if (db.existsExact(t.ts, t.cents, t.kind)) {
-                        dup++;
-                        continue;
-                    }
-                    // 账单行可以补全「任何来源」的已有记录（通知自动、手动补录、截图识别），
-                    // 只要同额同向且在 ±3 分钟内、且没被本次导入用过：
-                    //  - 通知时间与交易时间常差几秒到几分钟；
-                    //  - 手动补录的时间经常是「想起时才记」，也常落在同一笔的几分钟内；
-                    //  - 截图识别记的就是这笔。
-                    // 不配对就会把同一笔再记一遍（对账时实测会多出 5 笔）。
-                    long existId = db.findNearbyTxnId(t.cents, t.kind,
-                            t.ts - 180000L, t.ts + 180000L, usedIds);
-                    if (existId > 0) {
-                        usedIds.add(existId);
-                        db.enrich(existId, t.merchant,
-                                db.resolveCategory(t.merchant, t.category), t.note, t.srcCat);
-                        enriched++;
-                        continue;
-                    }
-                    // 前缀必须保持 "csv|"——旧版本写入的指纹就是这个格式，
-                    // 换了前缀会让老用户重导入时全部被当成新记录。
-                    long id = db.insert(t, "csv|" + t.ts + "|" + t.cents + "|" + t.kind + "|"
-                            + (t.merchant == null ? "" : t.merchant));
-                    if (id < 0) {
-                        dup++;
-                    } else {
-                        usedIds.add(id);
-                        added++;
-                    }
-                }
-                if (p.skippedRows > 0) extra = "，跳过 " + p.skippedRows + " 行（退款/关闭/无金额）";
-                final String msg = "导入完成（" + p.format + "）：新增 " + added + " 条，重复跳过 " + dup + " 条"
-                        + (enriched > 0 ? "，补全 " + enriched + " 条" : "") + extra;
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
-                        renderTab();
-                    }
-                });
+                ImportPlanner.Plan plan = ImportPlanner.plan(p.items, db.listAll(), forceAll);
+                applyImportPlan(p, plan);
             }
         }).start();
+    }
+
+    /** 使用预览阶段已经算好的同一份配对计划写入。 */
+    private void runImportPlan(final Csv.Parsed p, final ImportPlanner.Plan plan) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                applyImportPlan(p, plan);
+            }
+        }).start();
+    }
+
+    private void applyImportPlan(final Csv.Parsed p, final ImportPlanner.Plan plan) {
+        int added = 0;
+        int dup = plan == null ? 0 : plan.duplicates;
+        int enriched = plan == null ? 0 : plan.enriched;
+        if (plan != null) {
+            for (ImportPlanner.Op op : plan.ops) {
+                Txn t = op.row;
+                t.category = db.resolveCategory(t.merchant, t.category);
+                if (op.action == ImportPlanner.ADD) {
+                    // 前缀必须保持 "csv|"——旧版本写入的指纹就是这个格式，
+                    // 换了前缀会让老用户重导入时全部被当成新记录。
+                    long id = plan.forceAll ? db.insertForced(t) : db.insert(t, importFingerprint(t));
+                    if (id > 0) {
+                        added++;
+                    } else {
+                        dup++;
+                    }
+                } else if (op.action == ImportPlanner.ENRICH) {
+                    db.enrichImport(op.targetId, t.merchant, t.category, t.note, t.srcCat);
+                }
+            }
+        }
+        String extra = "";
+        if (p.skippedRows > 0) extra = "，跳过 " + p.skippedRows + " 行（退款/关闭/无金额）";
+        final String msg = "导入完成（" + p.format + "）：新增 " + added + " 条，重复跳过 " + dup + " 条"
+                + (enriched > 0 ? "，补全 " + enriched + " 条" : "") + extra;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                renderTab();
+            }
+        });
+    }
+
+    private static String importFingerprint(Txn t) {
+        String tail = t.tradeNo != null && !t.tradeNo.isEmpty()
+                ? t.tradeNo : (t.merchant == null ? "" : t.merchant);
+        return "csv|" + t.ts + "|" + t.cents + "|" + t.kind + "|" + tail;
     }
     private void confirmMergeDup() {
         AlertDialog.Builder b = new AlertDialog.Builder(this);
@@ -2687,6 +2689,8 @@ public class MainActivity extends Activity {
                 }
                 if (!editing) {
                     t.source = fromOcr ? 2 : 1;
+                    // 明确区分截图来源与文件导入，导入配对时只把截图记录当候选。
+                    if (fromOcr) t.raw = "ocr:single";
                     // 截图识别：同金额 + 3 分钟内已有记录 → 先问用户要不要去重
                     Txn near = fromOcr ? db.findNearbyTxn(cents, t.kind, t.ts - 180000L, t.ts + 180000L) : null;
                     if (near != null) {
