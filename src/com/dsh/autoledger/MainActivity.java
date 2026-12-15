@@ -1475,7 +1475,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.7.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.7.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1839,62 +1839,81 @@ public class MainActivity extends Activity {
         showTxnDialog(pre, "截图识别结果", true);
     }
 
-    /** 账单列表截图识别结果：逐笔列出、可勾选，确认后一笔一笔入账 */
+    /** 账单列表截图识别结果：逐笔列出、可勾选、可逐笔修改，确认后一笔一笔入账 */
     private void showBillPreview(final java.util.List<OcrParser.Hit> items) {
         final LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         Ui.pad(root, this, 18, 16, 18, 8);
         root.addView(Ui.tv(this, "识别到 " + items.size() + " 笔交易", 17, Ui.TEXT, true));
-        TextView tip = Ui.tv(this, "勾选要导入的；每笔单独入账，不会用上面的汇总数", 11, Ui.HINT, false);
+        TextView tip = Ui.tv(this, "勾选要导入的；点某一行可改商户 / 金额 / 分类，每笔单独入账，不会用汇总数", 11, Ui.HINT, false);
         Ui.pad(tip, this, 0, 4, 0, 8);
         root.addView(tip);
 
-        ScrollView sc = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
+        final ScrollView sc = new ScrollView(this);
+        final LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         final java.util.List<android.widget.CheckBox> boxes = new java.util.ArrayList<android.widget.CheckBox>();
-        for (int i = 0; i < items.size(); i++) {
-            final OcrParser.Hit h = items.get(i);
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            Ui.pad(row, this, 0, 7, 0, 7);
-            row.setBackground(Ui.round(this, Ui.CARD2, 10));
+        final boolean[] checked = new boolean[items.size()];
+        for (int i = 0; i < checked.length; i++) checked[i] = true;
 
-            android.widget.CheckBox cb = new android.widget.CheckBox(this);
-            cb.setChecked(true);
-            cb.setPadding(0, 0, 0, 0);
-            boxes.add(cb);
-            row.addView(cb);
+        // 用数组持有重建逻辑：行点击回调里要引用它自己
+        final Runnable[] rebuildHolder = new Runnable[1];
+        final Runnable rebuild = new Runnable() {
+            @Override
+            public void run() {
+                list.removeAllViews();
+                boxes.clear();
+                for (int i = 0; i < items.size(); i++) {
+                    final int idx = i;
+                    final OcrParser.Hit h = items.get(i);
+                    LinearLayout row = new LinearLayout(MainActivity.this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    Ui.pad(row, MainActivity.this, 10, 8, 10, 8);
+                    row.setBackground(Ui.round(MainActivity.this, Ui.CARD2, 10));
 
-            LinearLayout mid = new LinearLayout(this);
-            mid.setOrientation(LinearLayout.VERTICAL);
-            mid.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            mid.addView(Ui.tv(this, h.merchant, 13, Ui.TEXT, false));
-            String t = h.ts > 0 ? fullTime(h.ts) : "时间未识别（用当前时间）";
-            mid.addView(Ui.tv(this, h.kind == 1 ? "收入" : "支出", 10, Ui.HINT, false));
-            row.addView(mid);
+                    android.widget.CheckBox cb = new android.widget.CheckBox(MainActivity.this);
+                    cb.setChecked(checked[idx]);
+                    cb.setPadding(0, 0, 0, 0);
+                    cb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+                        @Override
+                        public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                            checked[idx] = isChecked;
+                        }
+                    });
+                    boxes.add(cb);
+                    row.addView(cb);
 
-            row.addView(Ui.tv(this, (h.kind == 1 ? "+¥" : "-¥") + Ui.money(h.cents), 14,
-                    h.kind == 1 ? Ui.INC : Ui.EXP, true));
+                    LinearLayout mid = new LinearLayout(MainActivity.this);
+                    mid.setOrientation(LinearLayout.VERTICAL);
+                    mid.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    mid.addView(Ui.tv(MainActivity.this, h.merchant, 13, Ui.TEXT, false));
+                    String sub = (h.kind == 1 ? "收入" : "支出") + (h.ts > 0 ? " · " + fullTime(h.ts) : " · 时间未识别");
+                    mid.addView(Ui.tv(MainActivity.this, sub, 10, Ui.HINT, false));
+                    row.addView(mid);
 
-            // 整行点击也能勾选
-            row.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    int idx = items.indexOf(h);
-                    android.widget.CheckBox b = boxes.get(idx);
-                    b.setChecked(!b.isChecked());
+                    row.addView(Ui.tv(MainActivity.this, (h.kind == 1 ? "+¥" : "-¥") + Ui.money(h.cents), 14,
+                            h.kind == 1 ? Ui.INC : Ui.EXP, true));
+
+                    // 整行点一下 = 修改这一笔（不是勾选）
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            showRowEdit(items, idx, rebuildHolder[0]);
+                        }
+                    });
+                    LinearLayout.LayoutParams rlp = Ui.mp(MainActivity.this, ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rlp.bottomMargin = dp(2);
+                    list.addView(row, rlp);
                 }
-            });
-            LinearLayout.LayoutParams rlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.bottomMargin = dp(2);
-            list.addView(row, rlp);
-        }
+            }
+        };
+        rebuildHolder[0] = rebuild;
+        rebuild.run();
         sc.addView(list);
         root.addView(sc, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.min(dp(360), dp(70) * items.size())));
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.min(dp(400), dp(66) * items.size())));
 
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setView(root);
@@ -1945,6 +1964,141 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** 预览里改一笔：商户 / 金额 / 收支 / 分类，改完刷新列表 */
+    private void showRowEdit(final java.util.List<OcrParser.Hit> items, final int index, final Runnable onDone) {
+        final OcrParser.Hit h = items.get(index);
+        final int[] kind = {h.kind};
+        final String[] category = {h.category};
+
+        // 分类网格先建好，类型按钮的回调里要用
+        final GridLayout gridExp = new GridLayout(this);
+        gridExp.setColumnCount(4);
+        final GridLayout gridInc = new GridLayout(this);
+        gridInc.setColumnCount(4);
+        final java.util.List<TextView> chipsExp = new java.util.ArrayList<TextView>();
+        final java.util.List<TextView> chipsInc = new java.util.ArrayList<TextView>();
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        Ui.pad(root, this, 18, 16, 18, 4);
+        root.addView(Ui.tv(this, "修改这一笔", 16, Ui.TEXT, true));
+
+        final EditText merchant = new EditText(this);
+        merchant.setHint("商户");
+        merchant.setHintTextColor(Ui.HINT);
+        merchant.setTextColor(Ui.TEXT);
+        merchant.setTextSize(14);
+        merchant.setSingleLine(true);
+        merchant.setBackground(Ui.round(this, Ui.CARD2, 12));
+        Ui.pad(merchant, this, 14, 9, 14, 9);
+        merchant.setText(h.merchant);
+        LinearLayout.LayoutParams mlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = dp(12);
+        root.addView(merchant, mlp);
+
+        final EditText amount = new EditText(this);
+        amount.setHint("金额");
+        amount.setHintTextColor(Ui.HINT);
+        amount.setTextColor(Ui.TEXT);
+        amount.setTextSize(20);
+        amount.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        amount.setBackground(Ui.round(this, Ui.CARD2, 12));
+        Ui.pad(amount, this, 14, 8, 14, 8);
+        amount.setText(Ui.plain(h.cents));
+        LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = dp(8);
+        root.addView(amount, alp);
+
+        // 类型
+        final TextView[] kindBtn = new TextView[2];
+        LinearLayout kindRow = new LinearLayout(this);
+        kindRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams krlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        krlp.topMargin = dp(10);
+        String[] kn = {"支出", "收入"};
+        for (int i = 0; i < 2; i++) {
+            final int k = i;
+            TextView b = Ui.tv(this, kn[i], 13, Ui.SUB, false);
+            b.setGravity(Gravity.CENTER);
+            Ui.pad(b, this, 0, 9, 0, 9);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            blp.rightMargin = dp(8);
+            b.setLayoutParams(blp);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    kind[0] = k;
+                    for (int j = 0; j < 2; j++) {
+                        boolean on = j == k;
+                        kindBtn[j].setTextColor(on ? Ui.TEXT : Ui.SUB);
+                        kindBtn[j].setBackground(on ? Ui.round(MainActivity.this, Ui.CARD2, 12)
+                                : Ui.stroke(MainActivity.this, 0x00000000, Ui.LINE, 12));
+                    }
+                    applyChipKind(gridExp, gridInc, chipsExp, chipsInc, k, category);
+                }
+            });
+            kindBtn[i] = b;
+            kindRow.addView(b);
+        }
+        root.addView(kindRow, krlp);
+
+        // 分类
+        fillChips(gridExp, chipsExp, Rules.categoriesFor(0), category);
+        fillChips(gridInc, chipsInc, Rules.categoriesFor(1), category);
+        LinearLayout.LayoutParams glp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        glp.topMargin = dp(8);
+        root.addView(gridExp, glp);
+        LinearLayout.LayoutParams glp2 = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        glp2.topMargin = dp(8);
+        root.addView(gridInc, glp2);
+        for (int j = 0; j < 2; j++) {
+            boolean on = j == kind[0];
+            kindBtn[j].setTextColor(on ? Ui.TEXT : Ui.SUB);
+            kindBtn[j].setBackground(on ? Ui.round(this, Ui.CARD2, 12)
+                    : Ui.stroke(this, 0x00000000, Ui.LINE, 12));
+        }
+        applyChipKind(gridExp, gridInc, chipsExp, chipsInc, kind[0], category);
+
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setView(root);
+        b.setNegativeButton("取消", null);
+        b.setPositiveButton("保存", null);
+        final AlertDialog d = styledDialog(b);
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                long cents;
+                try {
+                    cents = parseCents(amount.getText().toString());
+                } catch (RuntimeException e) {
+                    Toast.makeText(MainActivity.this, "金额格式不对，示例：12.50", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (cents <= 0) {
+                    Toast.makeText(MainActivity.this, "金额要大于 0", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                String newMerchant = merchant.getText().toString().trim();
+                if (newMerchant.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "商户别空着（不认识就写「其他」）", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                h.merchant = newMerchant;
+                h.cents = cents;
+                h.kind = kind[0];
+                // 分类以用户在这张弹窗里选中的为准（改了商户也不会偷偷覆盖你的选择）
+                h.category = db.resolveCategory(newMerchant, category[0]);
+                d.dismiss();
+                onDone.run();
+            }
+        });
+    }
     /** 逐笔入账（来自账单截图）；forceAll=true 表示重复的也照样记 */
     private void importBillRows(java.util.List<OcrParser.Hit> rows, boolean forceAll) {
         int added = 0;
