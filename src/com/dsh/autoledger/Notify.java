@@ -20,6 +20,8 @@ public class Notify {
     public static final String CH_CAPTURE = "capture";
     public static final String CH_WATCH = "watch";
     public static final String K_CONFIRM = "confirm_notify";
+    /** 无障碍被关时要不要发通知（默认开；无障碍本身是可选的，不想被提醒可以关掉） */
+    public static final String K_A11Y_ALERT = "a11y_alert";
     private static final String K_A11Y_OFF = "a11y_off_notified";
     private static final int ID_BUDGET = 1001;
     private static final int ID_WATCH = 1002;
@@ -155,12 +157,23 @@ public class Notify {
         nm.createNotificationChannel(ch);
     }
 
+    /** 用户是否要「无障碍被关时提醒」（默认开）。 */
+    public static boolean a11yAlertEnabled(Context c) {
+        try {
+            return c.getSharedPreferences("app", Context.MODE_PRIVATE)
+                    .getBoolean(K_A11Y_ALERT, true);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
     /**
      * 无障碍读屏被系统关闭时立刻发通知（横幅 + 声音/震动），点通知直接去无障碍设置。
      * 同一次关闭只提醒一次；重新开启后由 a11yBack() 清掉并允许下次再提醒。
      */
     public static void a11yOff(Context c) {
         try {
+            if (!a11yAlertEnabled(c)) return;               // 用户关掉了这个提醒
             SharedPreferences p = c.getSharedPreferences("app", Context.MODE_PRIVATE);
             if (p.getBoolean(K_A11Y_OFF, false)) return;   // 已经提醒过，不刷屏
             if (!canPost(c)) return;                        // 没给通知权限就只能靠打开 App 时的 Toast
@@ -192,6 +205,17 @@ public class Notify {
 
     /** 无障碍重新开启后调用：清掉提醒，并允许下次关闭时再提醒。 */
     public static void a11yBack(Context c) {
+        try {
+            c.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+                    .putBoolean(K_A11Y_OFF, false).apply();
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(ID_WATCH);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 用户关掉「无障碍被关提醒」开关时调用：撤掉已经挂着的提醒并复位标志。 */
+    public static void cancelA11yOff(Context c) {
         try {
             c.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
                     .putBoolean(K_A11Y_OFF, false).apply();

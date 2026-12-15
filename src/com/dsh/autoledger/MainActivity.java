@@ -1303,18 +1303,42 @@ public class MainActivity extends Activity {
                     }
                 }));        TextView a11yHint = Ui.tv(this,
                 "开启后，微信 / 支付宝 / 淘宝 / 京东 / 拼多多 / 美团等 App 的「支付成功」页会被读一次，"
-                        + "抓金额和收款方，把通知里缺的商户补上。只在支付页面读取，内容不出本机。",
+                        + "抓金额和收款方，把通知里缺的商户补上。只在支付页面读取，内容不出本机。"
+                        + "不开也不影响通知自动记账——它是一个可选的增强项。",
                 11, Ui.HINT, false);
         a11yHint.setLineSpacing(dp(3), 1f);
         Ui.pad(a11yHint, this, 16, 10, 16, 12);
         auto.addView(a11yHint);
+
+        // 无障碍是可选的：被关时要不要提醒，由用户决定
+        boolean alertOn = Notify.a11yAlertEnabled(this);
+        auto.addView(Ui.divider(this));
+        Switch a11yAlertSw = new Switch(this);
+        a11yAlertSw.setChecked(alertOn);
+        a11yAlertSw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                        .putBoolean(Notify.K_A11Y_ALERT, isChecked).apply();
+                if (!isChecked) Notify.cancelA11yOff(MainActivity.this);   // 关掉时顺手撤掉已挂着的提醒
+            }
+        });
+        auto.addView(settingRow("无障碍被关闭时提醒", a11yAlertSw, null));
+        TextView a11yAlertHint = Ui.tv(this,
+                "读屏被系统关掉时立刻发一条横幅通知，点它可直接去重新开启。"
+                        + "无障碍本身是可选的：不开也能正常用通知自动记账，不想被提醒就把这个开关关掉。",
+                11, Ui.HINT, false);
+        a11yAlertHint.setLineSpacing(dp(3), 1f);
+        Ui.pad(a11yAlertHint, this, 16, 10, 16, 12);
+        auto.addView(a11yAlertHint);
 
         // 被系统/省电策略解绑过的，显示时间点，方便判断是谁关的
         if (!a11y) {
             long unboundAt = getSharedPreferences(PREF, MODE_PRIVATE).getLong("a11y_unbind_ts", 0);
             if (unboundAt > 0) {
                 TextView last = Ui.tv(this, "上次发现被关闭：" + fullTime(unboundAt)
-                                + "（多由系统或省电策略解除，重新打开即可恢复；关闭时会立刻发通知提醒）",
+                                + "（多由系统或省电策略解除，重新打开即可恢复"
+                                + (alertOn ? "；关闭时会立刻发通知提醒" : "") + "）",
                         11, Ui.EXP, false);
                 Ui.pad(last, this, 16, 0, 16, 12);
                 auto.addView(last);
@@ -1481,7 +1505,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.8.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.8.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
