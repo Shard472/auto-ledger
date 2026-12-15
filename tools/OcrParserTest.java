@@ -1,6 +1,8 @@
 import com.dsh.autoledger.OcrParser;
 import com.dsh.autoledger.Rules;
 
+import java.util.Calendar;
+
 /** 截图 OCR 文本解析的单测（纯 Java）。 */
 public class OcrParserTest {
 
@@ -16,6 +18,23 @@ public class OcrParserTest {
             fail++;
             System.out.println("  FAIL  " + name + "  expected=" + expected + "  actual=" + actual);
         }
+    }
+
+    static long daysAgoAt(int daysAgo, int hh, int mm) {
+        Calendar c = Calendar.getInstance();
+        c.set(Calendar.HOUR_OF_DAY, hh);
+        c.set(Calendar.MINUTE, mm);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        c.add(Calendar.DAY_OF_MONTH, -daysAgo);
+        return c.getTimeInMillis();
+    }
+
+    static long makeTime(int y, int mo, int d, int hh, int mm) {
+        Calendar c = Calendar.getInstance();
+        c.set(y, mo - 1, d, hh, mm, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        return c.getTimeInMillis();
     }
 
     public static void main(String[] args) {
@@ -117,6 +136,60 @@ public class OcrParserTest {
         check("第2笔时间", bf.format(new java.util.Date(bill.items.get(1).ts)), "2026-12-12 14:16");
         check("示例奶茶店=餐饮", bill.items.get(4).category, "餐饮");
         check("示例教育超市=购物", bill.items.get(7).category, "购物");
+
+        System.out.println("\n== 支付宝账单列表：今天/昨天 + 分类行 + 状态行（编造数据）");
+        java.util.List<OcrParser.Line> al = new java.util.ArrayList<OcrParser.Line>();
+        al.add(new OcrParser.Line("2026年12月", 100, 140, 60));
+        al.add(new OcrParser.Line("支出 123.45 收入 0.00 省1.23 >", 160, 200, 60));
+        al.add(new OcrParser.Line("全部", 210, 250, 60));
+        al.add(new OcrParser.Line("支出", 210, 250, 200));
+        al.add(new OcrParser.Line("收入", 210, 250, 300));
+        al.add(new OcrParser.Line("筛选", 210, 250, 400));
+        al.add(new OcrParser.Line("搜索交易记录", 260, 300, 60));
+        al.add(new OcrParser.Line("示例甲店", 320, 360, 60));
+        al.add(new OcrParser.Line("-12.34", 320, 360, 800));
+        al.add(new OcrParser.Line("日用百货", 370, 410, 60));
+        al.add(new OcrParser.Line("今天 09:07", 420, 460, 60));
+        al.add(new OcrParser.Line("示例乙店", 500, 540, 60));
+        al.add(new OcrParser.Line("-23.45", 500, 540, 800));
+        al.add(new OcrParser.Line("餐饮美食", 550, 590, 60));
+        al.add(new OcrParser.Line("昨天 20:15", 600, 640, 60));
+        al.add(new OcrParser.Line("示例丙店", 680, 720, 60));
+        al.add(new OcrParser.Line("-34.56", 680, 720, 800));
+        al.add(new OcrParser.Line("文化休闲", 730, 770, 60));
+        al.add(new OcrParser.Line("等待确认收货", 730, 770, 750));
+        al.add(new OcrParser.Line("昨天 18:42", 780, 820, 60));
+        OcrParser.Bill alipay = OcrParser.parseBill(al);
+        check("支付宝列表识别", alipay.billLike, true);
+        check("支付宝列表笔数", alipay.items.size(), 3);
+        check("支付宝第1笔商户", alipay.items.get(0).merchant, "示例甲店");
+        check("支付宝第1笔金额", alipay.items.get(0).cents, 1234L);
+        check("支付宝第1笔方向", alipay.items.get(0).kind, 0);
+        check("今天时间", alipay.items.get(0).ts, daysAgoAt(0, 9, 7));
+        check("支付宝第2笔商户", alipay.items.get(1).merchant, "示例乙店");
+        check("支付宝第2笔金额", alipay.items.get(1).cents, 2345L);
+        check("昨天时间", alipay.items.get(1).ts, daysAgoAt(1, 20, 15));
+        check("支付宝第3笔商户", alipay.items.get(2).merchant, "示例丙店");
+        check("支付宝第3笔金额", alipay.items.get(2).cents, 3456L);
+        check("第3笔时间", alipay.items.get(2).ts, daysAgoAt(1, 18, 42));
+        check("分类/状态没有变成商户", alipay.items.get(2).merchant, "示例丙店");
+
+        System.out.println("\n== 账单列表兼容 12-13 17:58 与完整日期");
+        java.util.List<OcrParser.Line> ds = new java.util.ArrayList<OcrParser.Line>();
+        ds.add(new OcrParser.Line("2026年12月", 100, 140, 60));
+        ds.add(new OcrParser.Line("示例戊店", 200, 240, 60));
+        ds.add(new OcrParser.Line("-5.00", 200, 240, 800));
+        ds.add(new OcrParser.Line("12-13 17:58", 250, 290, 60));
+        ds.add(new OcrParser.Line("示例己店", 330, 370, 60));
+        ds.add(new OcrParser.Line("+6.00", 330, 370, 800));
+        ds.add(new OcrParser.Line("2026-12-14 09:05", 380, 420, 60));
+        OcrParser.Bill dateBill = OcrParser.parseBill(ds);
+        check("短横日期列表识别", dateBill.billLike, true);
+        check("短横日期笔数", dateBill.items.size(), 2);
+        check("短横日期时间", dateBill.items.get(0).ts, makeTime(2026, 12, 13, 17, 58));
+        check("完整日期时间", dateBill.items.get(1).ts, makeTime(2026, 12, 14, 9, 5));
+        check("短横日期金额", dateBill.items.get(0).cents, 500L);
+        check("完整日期金额", dateBill.items.get(1).cents, 600L);
 
         System.out.println("\n== 商户名和金额在同一行");
         java.util.List<OcrParser.Line> ls2 = new java.util.ArrayList<OcrParser.Line>();

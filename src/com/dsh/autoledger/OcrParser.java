@@ -35,9 +35,18 @@ public final class OcrParser {
     private static final Pattern TIME = Pattern.compile(
             "(\\d{4})\\s*[-/年]\\s*(\\d{1,2})\\s*[-/月]\\s*(\\d{1,2})\\s*日?[\\sT]*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?");
 
-    /** 账单列表里的时间：12月13日 17:58（没有年份，用账单头部的年份或今年） */
-    private static final Pattern MD_TIME = Pattern.compile(
+    /** 账单列表里的完整日期：2026-12-13 17:58 / 2026年12月13日 17:58 */
+    private static final Pattern BILL_FULL_TIME = Pattern.compile(
+            "(20\\d{2})\\s*[-/年]\\s*(\\d{1,2})\\s*[-/月]\\s*(\\d{1,2})\\s*日?[\\sT]*([01]?\\d|2[0-3]):(\\d{2})(?::\\d{2})?");
+    /** 账单列表里的月日：12月13日 17:58（没有年份，用账单头部的年份或今年） */
+    private static final Pattern BILL_MD_TIME = Pattern.compile(
             "(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*日[\\s]*([01]?\\d|2[0-3]):(\\d{2})");
+    /** 部分版本账单列表用 12-13 17:58 / 12/13 17:58 */
+    private static final Pattern BILL_NUM_MD_TIME = Pattern.compile(
+            "(?<!\\d)(\\d{1,2})\\s*[-/]\\s*(\\d{1,2})\\s+([01]?\\d|2[0-3]):(\\d{2})(?!\\d)");
+    /** 支付宝账单列表常用相对日期：今天 09:07 / 昨天 20:15 / 前天 08:30 */
+    private static final Pattern BILL_REL_TIME = Pattern.compile(
+            "(今天|昨天|前天)\\s*([01]?\\d|2[0-3]):(\\d{2})");
     /** 账单列表里的金额：-18.00 / +33.00（带正负号） */
     private static final Pattern SIGNED_AMOUNT = Pattern.compile(
             "([+-])\\s*[¥￥]?\\s*(\\d[\\d,]*\\.\\d{2})");
@@ -59,7 +68,7 @@ public final class OcrParser {
             Pattern.compile("(?:订单金额|商品总价|商品金额)\\s*[:：]?\\s*[¥￥]?\\s*(\\d[\\d,]*(?:\\.\\d{1,2})?)")
     };
     private static final Pattern NEG_PREFIX = Pattern.compile("(?:优惠|红包|立减|积分|折扣|余额|原价|退款|退回|减免)");
-    private static final Pattern YEAR = Pattern.compile("(20\\d{2})\\s*年");
+    private static final Pattern YEAR = Pattern.compile("(20\\d{2})\\s*(?:年|[-/])");
     private static final Pattern AMOUNT_TOKEN = Pattern.compile(
             "[¥￥]\\s*\\d[\\d,]*\\.\\d{1,2}|\\d[\\d,]*\\.\\d{1,2}\\s*元|\\d[\\d,]*\\.\\d{2}");
     /** 带正负号的金额：-17.23 / -¥17.23 / +¥3.00（符号在货币符号前后都能认） */
@@ -95,7 +104,17 @@ public final class OcrParser {
 
     private static final String[] BILL_NOISE = {
             "账单", "筛选交易", "查找交易", "收支统计", "全部交易", "收支明细", "搜索", "统计",
-            "本月", "上月", "已全部加载", "没有更多", "支出统计", "收入统计"
+            "本月", "上月", "已全部加载", "没有更多", "支出统计", "收入统计",
+            "搜索交易记录", "翻翻账单有惊喜", "收支分析", "全部", "支出", "收入", "转账", "退款", "筛选"
+    };
+
+    /** 支付宝账单列表里商户下方的分类 / 状态行，不能当成商户 */
+    private static final String[] BILL_AUX = {
+            "餐饮美食", "日用百货", "文化休闲", "交通出行", "服饰装扮", "数码电器", "家居生活",
+            "医疗健康", "教育培训", "运动户外", "母婴亲子", "美妆护肤", "酒店旅游", "生活服务",
+            "充值缴费", "转账红包", "投资理财", "保险", "公益", "其他",
+            "等待确认收货", "等待付款", "交易成功", "支付成功", "退款成功", "已到账", "已收钱",
+            "交易关闭", "已全额退款", "已完成", "退款中"
     };
 
     /**
@@ -174,16 +193,6 @@ public final class OcrParser {
         }
         lines = norm;
 
-        int dateCount = 0, amtCount = 0;
-        for (Line l : lines) {
-            String s = l.text.trim();
-            if (s.isEmpty()) continue;
-            if (MD_TIME.matcher(s).find()) dateCount++;
-            if (SIGNED_AMOUNT.matcher(s).find() || AMOUNT_ONLY.matcher(s).find()) amtCount++;
-        }
-        if (dateCount < 2 || amtCount < 2) return out;
-        out.billLike = true;
-
         int year = Calendar.getInstance().get(Calendar.YEAR);
         for (Line l : lines) {
             Matcher ym = YEAR.matcher(l.text);
@@ -192,6 +201,16 @@ public final class OcrParser {
                 break;
             }
         }
+
+        int dateCount = 0, amtCount = 0;
+        for (Line l : lines) {
+            String s = l.text.trim();
+            if (s.isEmpty()) continue;
+            if (billTime(s, year) > 0) dateCount++;
+            if (SIGNED_AMOUNT.matcher(s).find() || AMOUNT_ONLY.matcher(s).find()) amtCount++;
+        }
+        if (dateCount < 2 || amtCount < 2) return out;
+        out.billLike = true;
 
         // 按纵向位置聚成视觉行
         java.util.List<Line> sorted = new java.util.ArrayList<Line>(lines);
@@ -250,7 +269,7 @@ public final class OcrParser {
             for (Line x : row) {
                 String s = x.text.trim();
                 if (s.isEmpty()) continue;
-                if (dateLine == null && MD_TIME.matcher(s).find()) {
+                if (dateLine == null && billTime(s, year) > 0) {
                     dateLine = x;
                     continue;
                 }
@@ -273,9 +292,8 @@ public final class OcrParser {
             String merchant = merchantBuf.toString().trim();
 
             if (dateLine != null) {
-                Matcher dm = MD_TIME.matcher(dateLine.text);
-                if (dm.find()) {
-                    long t = toMillis(year, dm);
+                long t = billTime(dateLine.text, year);
+                if (t > 0) {
                     if (amountLine == null) {
                         // 只有日期：补给上一笔
                         for (int i = out.items.size() - 1; i >= 0; i--) {
@@ -291,7 +309,9 @@ public final class OcrParser {
             }
 
             if (amountLine == null) {
-                if (!merchant.isEmpty() && !looksLikeHeader(merchant)) pendingMerchant = merchant;
+                if (!merchant.isEmpty() && !looksLikeHeader(merchant) && !isBillAux(merchant)) {
+                    pendingMerchant = merchant;
+                }
                 continue;
             }
 
@@ -362,14 +382,42 @@ public final class OcrParser {
         }
         return mismatches;
     }
-    private static long toMillis(int year, Matcher dm) {
+    /** 账单列表日期：完整日期 / 月日 / 12-13 / 今天、昨天、前天；解析失败返回 0。 */
+    private static long billTime(String line, int headerYear) {
+        if (line == null) return 0;
+        String s = normalize(line);
+        Matcher m = BILL_FULL_TIME.matcher(s);
+        if (m.find()) {
+            return makeMillis(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)),
+                    Integer.parseInt(m.group(3)), Integer.parseInt(m.group(4)),
+                    Integer.parseInt(m.group(5)));
+        }
+        m = BILL_REL_TIME.matcher(s);
+        if (m.find()) {
+            return relativeMillis(m.group(1), Integer.parseInt(m.group(2)),
+                    Integer.parseInt(m.group(3)));
+        }
+        m = BILL_MD_TIME.matcher(s);
+        if (m.find()) {
+            return makeMillis(headerYear, Integer.parseInt(m.group(1)),
+                    Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)),
+                    Integer.parseInt(m.group(4)));
+        }
+        m = BILL_NUM_MD_TIME.matcher(s);
+        if (m.find()) {
+            return makeMillis(headerYear, Integer.parseInt(m.group(1)),
+                    Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)),
+                    Integer.parseInt(m.group(4)));
+        }
+        return 0;
+    }
+
+    private static long makeMillis(int year, int mo, int d, int hh, int mm) {
         try {
-            int mo = Integer.parseInt(dm.group(1));
-            int d = Integer.parseInt(dm.group(2));
-            int hh = Integer.parseInt(dm.group(3));
-            int mm = Integer.parseInt(dm.group(4));
-            if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mm > 59) return 0;
+            if (year < 2000 || year > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31
+                    || hh < 0 || hh > 23 || mm < 0 || mm > 59) return 0;
             Calendar c = Calendar.getInstance();
+            c.setLenient(false);
             c.set(year, mo - 1, d, hh, mm, 0);
             c.set(Calendar.MILLISECOND, 0);
             return c.getTimeInMillis();
@@ -378,16 +426,51 @@ public final class OcrParser {
         }
     }
 
+    /** 支付宝账单列表的相对日期按解析当天计算：今天 / 昨天 / 前天。 */
+    private static long relativeMillis(String label, int hh, int mm) {
+        Calendar c = Calendar.getInstance();
+        c.set(Calendar.HOUR_OF_DAY, hh);
+        c.set(Calendar.MINUTE, mm);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        if ("昨天".equals(label)) c.add(Calendar.DAY_OF_MONTH, -1);
+        else if ("前天".equals(label)) c.add(Calendar.DAY_OF_MONTH, -2);
+        return c.getTimeInMillis();
+    }
+
     private static boolean isBillNoise(String line) {
         for (String n : BILL_NOISE) {
             if (line.equals(n)) return true;
         }
-        return line.matches("^\\d{1,2}:\\d{2}$");
+        if (line.matches("^\\d{1,2}:\\d{2}$")) return true;
+        if (line.matches("^20\\d{2}年\\d{1,2}月.*$")) return true;
+        return line.matches("^\\d{1,2}月$");
     }
 
     private static boolean looksLikeHeader(String line) {
         if (line.length() > 30) return true;
+        if (line.matches("^20\\d{2}年\\d{1,2}月.*$")) return true;
         return line.matches(".*(筛选|查找|统计|账单|收支).*");
+    }
+
+    /** 支付宝列表里商户下方的分类和状态：整行都由这些词组成时才忽略，避免误伤真实商户名。 */
+    private static boolean isBillAux(String line) {
+        if (line == null) return false;
+        String[] parts = line.trim().split("\\s+");
+        boolean any = false;
+        for (String p : parts) {
+            if (p.isEmpty()) continue;
+            boolean hit = false;
+            for (String w : BILL_AUX) {
+                if (p.equals(w)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) return false;
+            any = true;
+        }
+        return any;
     }
 
     public static Hit parse(String ocrText) {

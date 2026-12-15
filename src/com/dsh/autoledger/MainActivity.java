@@ -524,7 +524,7 @@ public class MainActivity extends Activity {
                         showTxnDialog(null);
                     }
                 }, holder));
-        root.addView(menuRow("▤", "截图识别", "支付成功页 / 账单列表截图，逐笔识别后勾选导入",
+        root.addView(menuRow("▤", "截图识别", "支付成功页 / 微信、支付宝账单列表截图，逐笔识别后勾选导入",
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
