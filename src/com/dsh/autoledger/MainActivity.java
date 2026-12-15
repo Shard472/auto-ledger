@@ -12,6 +12,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -89,6 +91,7 @@ public class MainActivity extends Activity {
 
     private static final int REQ_EXPORT = 101;
     private static final int REQ_IMPORT = 102;
+    private static final int REQ_IMAGE = 103;
     private static final int REQ_NOTIF = 103;
 
     /** 监听服务记完一笔后广播，前台界面跟着刷新 */
@@ -488,11 +491,27 @@ public class MainActivity extends Activity {
         fab.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showTxnDialog(null);
+                showAddMenu();
             }
         });
         wrap.addView(fab);
         return wrap;
+    }
+
+    /** 右下角「+」：手动记账 / 截图识别 / 导入账单（Excel、CSV） */
+    private void showAddMenu() {
+        final String[] items = {"手动记一笔", "截图识别（支付成功截图）", "导入账单（Excel / CSV）"};
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("记一笔 / 导入");
+        b.setItems(items, new android.content.DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(android.content.DialogInterface dialog, int which) {
+                if (which == 0) showTxnDialog(null);
+                else if (which == 1) pickImage();
+                else doImport();
+            }
+        });
+        styledDialog(b);
     }
 
     /** 账单列表分组：按天或按周 */
@@ -1359,11 +1378,14 @@ public class MainActivity extends Activity {
                     }
                 }));
         data.addView(Ui.divider(this));
-        data.addView(settingRow("导入账单（微信 Excel / 支付宝 CSV）",
-                Ui.tv(this, "导入 ›", 13, Ui.ACC, false), new View.OnClickListener() {
+        data.addView(settingRow("导入账单 / 截图识别",
+                Ui.tv(this, "在首页 ›", 13, Ui.HINT, false),
+                new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        doImport();
+                        switchTab(0);
+                        Toast.makeText(MainActivity.this, "点右下角「+」→ 导入账单或截图识别",
+                                Toast.LENGTH_LONG).show();
                     }
                 }));
         data.addView(Ui.divider(this));
@@ -1392,7 +1414,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.5.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.6.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1649,6 +1671,87 @@ public class MainActivity extends Activity {
         Uri uri = data.getData();
         if (req == REQ_EXPORT) exportTo(uri);
         else if (req == REQ_IMPORT) importFrom(uri);
+        else if (req == REQ_IMAGE) ocrFrom(uri);
+    }
+
+    // ---------------- 截图识别（离线 OCR） ----------------
+
+    private void pickImage() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("image/*");
+        try {
+            startActivityForResult(i, REQ_IMAGE);
+        } catch (Throwable t) {
+            Toast.makeText(this, "打不开图片选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** 选好截图后用本机 ML Kit 中文 OCR 识别，全过程离线、不联网 */
+    private void ocrFrom(final Uri uri) {
+        Toast.makeText(this, "正在识别截图…", Toast.LENGTH_SHORT).show();
+        try {
+            InputStream is = getContentResolver().openInputStream(uri);
+            Bitmap bmp = BitmapFactory.decodeStream(is);
+            if (is != null) is.close();
+            if (bmp == null) {
+                Toast.makeText(this, "图片读不出来，换一张试试", Toast.LENGTH_LONG).show();
+                return;
+            }
+            int max = Math.max(bmp.getWidth(), bmp.getHeight());
+            if (max > 2400) {
+                float s = 2400f / max;
+                bmp = Bitmap.createScaledBitmap(bmp,
+                        Math.round(bmp.getWidth() * s), Math.round(bmp.getHeight() * s), true);
+            }
+            final Bitmap img = bmp;
+            com.google.mlkit.vision.text.TextRecognizer rec =
+                    com.google.mlkit.vision.text.TextRecognition.getClient(
+                            new com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions.Builder().build());
+            rec.process(com.google.mlkit.vision.common.InputImage.fromBitmap(img, 0))
+                    .addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<com.google.mlkit.vision.text.Text>() {
+                        @Override
+                        public void onSuccess(com.google.mlkit.vision.text.Text text) {
+                            onOcrDone(text.getText());
+                        }
+                    })
+                    .addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
+                        @Override
+                        public void onFailure(Exception e) {
+                            Toast.makeText(MainActivity.this, "识别失败：" + e.getMessage(),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+        } catch (Throwable t) {
+            Toast.makeText(this, "识别失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static String briefText(String s) {
+        if (s == null) return "";
+        String x = s.replace('\n', '|').trim();
+        return x.length() > 160 ? x.substring(0, 160) + "…" : x;
+    }
+
+    private void onOcrDone(String text) {
+        OcrParser.Hit h = OcrParser.parse(text);
+        if (h.cents <= 0) {
+            new AlertDialog.Builder(this)
+                    .setTitle("没认出金额")
+                    .setMessage("识别到的文字：\n" + briefText(text)
+                            + "\n\n可以换一张更清晰的截图，或者用「手动记一笔」自己填。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        Txn pre = new Txn();
+        pre.ts = h.ts > 0 ? h.ts : System.currentTimeMillis();
+        pre.cents = h.cents;
+        pre.kind = h.kind;
+        pre.merchant = h.merchant;
+        pre.category = db.resolveCategory(h.merchant, h.category);
+        pre.note = "截图识别";
+        showTxnDialog(pre, "截图识别结果", true);
     }
 
     private void exportTo(Uri uri) {
@@ -1670,7 +1773,7 @@ public class MainActivity extends Activity {
     }
 
     private void importFrom(final Uri uri) {
-        Toast.makeText(this, "正在导入…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "正在读取账单…", Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -1684,62 +1787,107 @@ public class MainActivity extends Activity {
                 } catch (Throwable t) {
                     err = String.valueOf(t.getMessage());
                 }
-                int added = 0;
-                int dup = 0;
-                int enriched = 0;
-                String extra = "";
-                // 一次导入里，每条自动记录只能被一行账单配对；否则两笔同额交易会并成一条
-                final java.util.Set<Long> pairedAuto = new java.util.HashSet<Long>();
-                if (p != null && p.error.isEmpty()) {
-                    for (Txn t : p.items) {
-                        t.category = db.resolveCategory(t.merchant, t.category);
-                        // 重复导入同一份账单，用「完全相同的指纹」判重。
-                        // 绝不能用「±3 分钟同金额」：真实账单里同一个人 2 分钟内
-                        // 两笔同额转账很常见，时间窗会把它们误判成重复（已踩过）。
-                        // 另外要按「同秒+同额+同方向」拦一次：通知已经自动记过的账，
-                        // 账单里还会再出现一条，不拦就会变成两笔。
-                        if (db.existsExact(t.ts, t.cents, t.kind)) {
-                            dup++;
-                            continue;
-                        }
-                        // 通知已经自动记过的那笔：不重复插入，但要用账单里的商户/分类
-                        // 把它补全——自动通知常常没有商户名，只能落「其他」。
-                        long existId = db.findOtherSourceId(t.cents, t.kind,
-                                t.ts - 180000L, t.ts + 180000L, 0);
-                        if (existId > 0 && !pairedAuto.contains(existId)) {
-                            pairedAuto.add(existId);
-                            db.enrich(existId, t.merchant,
-                                    db.resolveCategory(t.merchant, t.category), t.note, t.srcCat);
-                            enriched++;
-                            continue;
-                        }
-                        // 前缀必须保持 "csv|"——旧版本写入的指纹就是这个格式，
-                        // 换了前缀会让老用户重导入时全部被当成新记录。
-                        long id = db.insert(t, "csv|" + t.ts + "|" + t.cents + "|" + t.kind + "|"
-                                + (t.merchant == null ? "" : t.merchant));
-                        if (id < 0) dup++;
-                        else added++;
-                    }
-                    if (p.skippedRows > 0) extra = "，跳过 " + p.skippedRows + " 行（退款/关闭/无金额）";
-                } else if (p != null) {
-                    err = p.error;
-                }
-                final boolean ok = p != null && p.error.isEmpty();
-                final String msg = ok
-                        ? ("导入完成（" + p.format + "）：新增 " + added + " 条，重复跳过 " + dup + " 条"
-                        + (enriched > 0 ? "，补全 " + enriched + " 条" : "") + extra)
-                        : ("导入失败：" + (err.isEmpty() ? "文件无法解析" : err));
+                final Csv.Parsed parsed = p;
+                final String ferr = err;
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
-                        if (ok) renderTab();
+                        if (parsed == null || !parsed.error.isEmpty()) {
+                            Toast.makeText(MainActivity.this,
+                                    "导入失败：" + (parsed == null ? (ferr.isEmpty() ? "文件无法解析" : ferr) : parsed.error),
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        // 和账本已有记录重复的条数（同秒 + 同额 + 同方向）→ 问用户要不要去重
+                        int dups = 0;
+                        for (Txn t : parsed.items) {
+                            if (db.existsExact(t.ts, t.cents, t.kind)) dups++;
+                        }
+                        if (dups > 0) {
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("发现 " + dups + " 条重复")
+                                    .setMessage("这份账单里有 " + dups + " 条与账本已有记录相同（同时间、同金额）。\n\n"
+                                            + "跳过重复：只导入新的；\n全部记入：重复的也照样各记一条。")
+                                    .setPositiveButton("跳过重复（推荐）", new android.content.DialogInterface.OnClickListener() {
+                                        @Override
+                                        public void onClick(android.content.DialogInterface d, int w) {
+                                            runImport(parsed, false);
+                                        }
+                                    })
+                                    .setNeutralButton("全部记入", new android.content.DialogInterface.OnClickListener() {
+                                        @Override
+                                        public void onClick(android.content.DialogInterface d, int w) {
+                                            runImport(parsed, true);
+                                        }
+                                    })
+                                    .setNegativeButton("取消", null)
+                                    .show();
+                        } else {
+                            runImport(parsed, false);
+                        }
                     }
                 });
             }
         }).start();
     }
 
+    private void runImport(final Csv.Parsed p, final boolean forceAll) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                int added = 0;
+                int dup = 0;
+                int enriched = 0;
+                String extra = "";
+                // 一次导入里，每条自动记录只能被一行账单配对；否则两笔同额交易会并成一条
+                final java.util.Set<Long> pairedAuto = new java.util.HashSet<Long>();
+                for (Txn t : p.items) {
+                    t.category = db.resolveCategory(t.merchant, t.category);
+                    if (forceAll) {
+                        db.insertForced(t);
+                        added++;
+                        continue;
+                    }
+                    // 重复导入同一份账单，用「完全相同的指纹」判重。
+                    // 绝不能用「±3 分钟同金额」：真实账单里同一个人 2 分钟内
+                    // 两笔同额转账很常见，时间窗会把它们误判成重复（已踩过）。
+                    // 另外要按「同秒+同额+同方向」拦一次：通知已经自动记过的账，
+                    // 账单里还会再出现一条，不拦就会变成两笔。
+                    if (db.existsExact(t.ts, t.cents, t.kind)) {
+                        dup++;
+                        continue;
+                    }
+                    // 通知已经自动记过的那笔：不重复插入，但要用账单里的商户/分类
+                    // 把它补全——自动通知常常没有商户名，只能落「其他」。
+                    long existId = db.findOtherSourceId(t.cents, t.kind,
+                            t.ts - 180000L, t.ts + 180000L, 0);
+                    if (existId > 0 && !pairedAuto.contains(existId)) {
+                        pairedAuto.add(existId);
+                        db.enrich(existId, t.merchant,
+                                db.resolveCategory(t.merchant, t.category), t.note, t.srcCat);
+                        enriched++;
+                        continue;
+                    }
+                    // 前缀必须保持 "csv|"——旧版本写入的指纹就是这个格式，
+                    // 换了前缀会让老用户重导入时全部被当成新记录。
+                    long id = db.insert(t, "csv|" + t.ts + "|" + t.cents + "|" + t.kind + "|"
+                            + (t.merchant == null ? "" : t.merchant));
+                    if (id < 0) dup++;
+                    else added++;
+                }
+                if (p.skippedRows > 0) extra = "，跳过 " + p.skippedRows + " 行（退款/关闭/无金额）";
+                final String msg = "导入完成（" + p.format + "）：新增 " + added + " 条，重复跳过 " + dup + " 条"
+                        + (enriched > 0 ? "，补全 " + enriched + " 条" : "") + extra;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                        renderTab();
+                    }
+                });
+            }
+        }).start();
+    }
     private void confirmMergeDup() {
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle("合并重复记录")
@@ -1799,6 +1947,10 @@ public class MainActivity extends Activity {
     }
 
     private void showTxnDialog(final Txn existing) {
+        showTxnDialog(existing, null, false);
+    }
+
+    private void showTxnDialog(final Txn existing, final String titleOverride, final boolean fromOcr) {
         final Calendar cal = Calendar.getInstance();
         if (existing != null) cal.setTimeInMillis(existing.ts);
         final int[] kind = {existing == null ? 0 : existing.kind};
@@ -1808,7 +1960,10 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         Ui.pad(root, this, 18, 16, 18, 4);
 
-        root.addView(Ui.tv(this, existing == null ? "记一笔" : "编辑账目", 17, Ui.TEXT, true));
+        // 预填的新记录（截图识别）id 还是 0，不算编辑已有记录
+        final boolean editing = existing != null && existing.id > 0;
+        String dlgTitle = titleOverride != null ? titleOverride : (editing ? "编辑账目" : "记一笔");
+        root.addView(Ui.tv(this, dlgTitle, 17, Ui.TEXT, true));
 
         // 两套分类网格都建好，切换时只显隐，避免重建导致闪烁
         final GridLayout gridExp = new GridLayout(this);
@@ -1887,6 +2042,21 @@ public class MainActivity extends Activity {
         root.addView(gridInc, glp2);
         applyChipKind(gridExp, gridInc, chipsExp, chipsInc, kind[0], category);
 
+        // 商户（截图识别会填进来；手动记账也可以填）
+        final EditText merchant = new EditText(this);
+        merchant.setHint("商户（可空）");
+        merchant.setHintTextColor(Ui.HINT);
+        merchant.setTextColor(Ui.TEXT);
+        merchant.setTextSize(14);
+        merchant.setSingleLine(true);
+        merchant.setBackground(Ui.round(this, Ui.CARD2, 12));
+        Ui.pad(merchant, this, 14, 9, 14, 9);
+        if (existing != null) merchant.setText(existing.merchant == null ? "" : existing.merchant);
+        LinearLayout.LayoutParams mlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = dp(14);
+        root.addView(merchant, mlp);
+
         // 备注
         final EditText note = new EditText(this);
         note.setHint("备注（可空）");
@@ -1950,7 +2120,7 @@ public class MainActivity extends Activity {
         b.setView(sc);
         b.setNegativeButton("取消", null);
         b.setPositiveButton("保存", null);
-        if (existing != null) {
+        if (editing) {
             b.setNeutralButton("删除", null);
         }
         final AlertDialog d = styledDialog(b);
@@ -1968,20 +2138,54 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, "金额要大于 0", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                Txn t = existing == null ? new Txn() : existing;
+                Txn t = existing != null ? existing : new Txn();
+                if (!editing) t.id = 0;
                 // 注意：t 与 existing 是同一个对象，必须先存下旧分类再赋值
-                final String oldCategory = existing == null ? "" : existing.category;
+                final String oldCategory = editing ? existing.category : "";
                 t.ts = cal.getTimeInMillis();
                 t.cents = cents;
                 t.kind = kind[0];
                 t.category = category[0];
+                t.merchant = merchant.getText().toString().trim();
                 t.note = note.getText().toString().trim();
                 // 用户改过分类的商户记进记忆表，下次自动套用
-                if (existing == null || !oldCategory.equals(t.category)) {
+                if (!editing || !oldCategory.equals(t.category)) {
                     db.rememberMerchant(t.merchant, t.category);
                 }
-                if (existing == null) {
+                if (!editing) {
                     t.source = 1;
+                    // 截图识别：同金额 + 3 分钟内已有记录 → 先问用户要不要去重
+                    Txn near = fromOcr ? db.findNearbyTxn(cents, t.kind, t.ts - 180000L, t.ts + 180000L) : null;
+                    if (near != null) {
+                        final Txn cand = t;
+                        final AlertDialog dlg = d;
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("疑似重复")
+                                .setMessage("账本里已经有一笔：\n" + fullTime(near.ts) + "  ¥" + Ui.money(near.cents)
+                                        + "  " + near.category
+                                        + (near.merchant == null || near.merchant.isEmpty() ? "" : " · " + near.merchant)
+                                        + "\n\n同金额、时间相差不到 3 分钟。要跳过这次吗？")
+                                .setNegativeButton("仍然记入", new android.content.DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(android.content.DialogInterface x, int w) {
+                                        db.insertForced(cand);
+                                        Notify.checkBudget(MainActivity.this, db);
+                                        dlg.dismiss();
+                                        monthOffset = 0;
+                                        renderTab();
+                                        Toast.makeText(MainActivity.this, "已记入（未去重）", Toast.LENGTH_SHORT).show();
+                                    }
+                                })
+                                .setPositiveButton("跳过", new android.content.DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(android.content.DialogInterface x, int w) {
+                                        dlg.dismiss();
+                                        Toast.makeText(MainActivity.this, "已跳过，没有重复记账", Toast.LENGTH_SHORT).show();
+                                    }
+                                })
+                                .show();
+                        return;
+                    }
                     db.insert(t, "");
                     Notify.checkBudget(MainActivity.this, db);
                 } else {
@@ -1993,7 +2197,7 @@ public class MainActivity extends Activity {
                 Toast.makeText(MainActivity.this, "已保存", Toast.LENGTH_SHORT).show();
             }
         });
-        if (existing != null) {
+        if (editing) {
             d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {

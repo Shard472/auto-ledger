@@ -4,10 +4,10 @@
 
 | | |
 |---|---|
-| 版本 | 1.5.1（versionCode 22） |
+| 版本 | 1.6.0（versionCode 23） |
 | 包名 | `com.dsh.autoledger` |
 | 系统 | Android 8.0+（API 26），targetSdk 34 |
-| 体积 | 约 89 KB |
+| 体积 | 约 11.9 MB（含离线 OCR 引擎与中文模型） |
 | 依赖 | 无。不用 Gradle、不引第三方库，纯 Java + 系统 API |
 | 网络权限 | **没有**（清单里只有通知、无障碍、电池优化相关） |
 | 许可 | MIT |
@@ -40,7 +40,8 @@
 |---|---|
 | 自动记账 | 微信支付 / 支付宝 / 银行 App 的支付通知 → 自动记成账（金额、时间、收支方向） |
 | 读屏补商户 | 微信扫码付款的通知常常没有商户名；读屏在「支付成功」页把收款方抓出来补上 |
-| 手动补录 | 右下角 `+`，支出 / 收入各一套分类，时间可改 |
+| 手动补录 | 右下角 `+` → 手动记一笔 / **截图识别** / 导入账单，支出 / 收入各一套分类，时间可改 |
+| 截图识别 | 选一张支付成功截图，本机 OCR 认出金额 / 商户 / 时间 / 分类，确认后入账（离线，不联网） |
 | 账单导入 | 微信导出的 `.xlsx`、支付宝的 `.csv` 直接导入；重复导入不会重复记账 |
 | 导出 | 导出 CSV（带 BOM），Excel 双击打开不乱码 |
 | 统计 | 本月 / 本周，支出分类占比、每周支出分类、每日明细 |
@@ -107,7 +108,9 @@
 
 跨应用那层默认开启，嫌误杀可以在设置里关掉。
 
-**通知和读屏不会各记一次**：谁先到就记一笔，后到的补商户/分类；已经重复的历史记录，可以在设置里点「**合并重复记录**」一键合并（只并读屏产生的重复，不动账单里的真实同额交易）。导入**不**用「几分钟内同金额」判重 —— 真实账单里 2 分钟内两笔同额转账很常见（踩过，误杀 3 笔）。
+**通知和读屏不会各记一次**：谁先到就记一笔，后到的补商户/分类；已经重复的历史记录，可以在设置里点「**合并重复记录**」一键合并（只并读屏产生的重复，不动账单里的真实同额交易）。
+
+**导入 / 截图识别时会问你要不要去重**：同金额且时间相差 3 分钟内已有记录时，截图确认弹窗会提示「疑似重复」，让你选「跳过」或「仍然记入」；Excel / CSV 批量导入会先列出重复条数，让你选「跳过重复」或「全部记入」。导入**不**用「几分钟内同金额」判重 —— 真实账单里 2 分钟内两笔同额转账很常见（踩过，误杀 3 笔）。
 
 ## 六、统计、预算与配色
 
@@ -146,6 +149,7 @@
 |---|---|
 | 会漏记 | 通知被关、被折叠成「你有 2 条新消息」、App 改文案、服务被杀时会漏。所有通知类记账 App 都一样 |
 | 商户名可能缺 | 微信扫码付款的通知常常不带商户，靠读屏或账单导入补 |
+| 截图识别可能认错 | 依赖截图清晰度；识别结果会先进确认弹窗，改对再保存，不会直接入账 |
 | 退款 / 关闭的单不入账 | 没真正扣钱的单不记，所以账本合计会和官方账单底部的「支出合计」差一点 |
 | 卸载重装要重新授权 | 「清除数据」也会重置通知读取和无障碍 |
 | 压缩包要先解开 | 支付宝账单是 zip + 密码（身份证后 6 位），要解压出 CSV |
@@ -154,6 +158,8 @@
 ## 十、数据与隐私
 
 **没有网络权限**：清单里只申请了通知、无障碍、电池优化相关权限，技术上无法联网上传任何内容。数据文件在本机 SQLite，换机前自己导出 CSV 即可。
+
+**截图识别在本机完成**：用的是打包进 APK 的 Google ML Kit 离线中文模型（约 11 MB），不需要 Google Play 服务、不需要联网、不申请相册以外的任何权限；只处理你主动选择的那一张截图。
 
 ### 关于无障碍权限（务必知情）
 
@@ -180,11 +186,14 @@ E:\AndroidBuild\sdk\platform-tools         adb
 **不用 Gradle**，`build.ps1` 直接调用 SDK 工具链：
 
 ```powershell
-python tools\make_icon.py     # 首次：生成图标（仓库不提交二进制图标）
-.\build.bat                   # 或 powershell -File .\build.ps1
+python tools\make_icon.py                  # 首次：生成图标（仓库不提交二进制图标）
+powershell -File tools\fetch_mlkit.ps1     # 首次：下载离线 OCR 引擎（约 25 MB，需联网）
+.\build.bat                                # 或 powershell -File .\build.ps1
 ```
 
-脚本会自动：源码复制到 ASCII 暂存目录 `E:\AndroidBuild\stage\auto-ledger`（aapt2 不支持中文路径）→ `aapt2 compile` → `aapt2 link` → `javac` → `d8` → `zipalign` → `apksigner` 自签名（`debug.keystore` 首次自动生成）。
+> 截图识别用打包进 APK 的 ML Kit 离线中文模型。`fetch_mlkit.ps1` 从 Google Maven 下载 AAR，整理到 `E:\AndroidBuild\mlkit\ext`（`merged.jar` + `jni` + `assets` + `res`）。默认只带 `arm64-v8a` / `armeabi-v7a`；装 x86_64 模拟器调试时加 `-Abis 'arm64-v8a,armeabi-v7a,x86_64'`。
+
+脚本会自动：源码复制到 ASCII 暂存目录 `E:\AndroidBuild\stage\auto-ledger`（aapt2 不支持中文路径）→ `aapt2 compile` → `aapt2 link`（含 OCR 组件的资源）→ `javac` → `d8` → 打包 dex / 模型 / so → `zipalign` → `apksigner` 自签名（`debug.keystore` 首次自动生成）。
 
 签名证书 SHA-256：`f3b26072f4a1e838d8c8aaaf77b54a80a636bd2cb66f968a6e97839467e39aff`
 
@@ -201,13 +210,14 @@ auto-ledger/
 │  ├─ ScreenReaderService.java  无障碍读屏：从支付成功页抓商户名
 │  ├─ ScreenParser.java         读屏页面解析（纯 Java，可单测）
 │  ├─ Rules.java                通知解析规则（纯 Java，可单测）
+│  ├─ OcrParser.java            截图 OCR 文本 → 金额/商户/时间/分类（纯 Java，可单测）
 │  ├─ Csv.java                  CSV 导入导出 + 表头识别（纯 Java）
 │  ├─ Xlsx.java                 xlsx 读取（纯 Java，解 zip + OOXML）
 │  ├─ Db.java                   SQLite 存储 + 商户记忆
 │  ├─ Notify.java               预算提醒 + 记账确认提示
 │  ├─ Txn.java                  数据结构
 │  └─ Ui.java                   配色与控件工具
-├─ tools/                       单元测试与辅助脚本
+├─ tools/                       单元测试与辅助脚本（含 fetch_mlkit.ps1）
 ├─ docs/screenshots/            界面截图
 └─ docs/HANDOVER.md             交接文档（构建 / 测试 / 发版 / 隐私红线）
 ```
@@ -233,9 +243,13 @@ java -Dfile.encoding=UTF-8 -cp E:\t3 XlsxTest E:\xlsxtest
 # 读屏解析
 javac -encoding UTF-8 -d E:\t4 src\com\dsh\autoledger\Rules.java src\com\dsh\autoledger\ScreenParser.java tools\ScreenParserTest.java
 java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
+
+# 截图 OCR 文本解析
+javac -encoding UTF-8 -d E:\t5 src\com\dsh\autoledger\Rules.java src\com\dsh\autoledger\OcrParser.java tools\OcrParserTest.java
+java -Dfile.encoding=UTF-8 -cp E:\t5 OcrParserTest
 ```
 
-当前：**Rules 52 / CSV 29 / Excel 23 / 读屏 15，共 119 条断言，全过。**
+当前：**Rules 65 / CSV 30 / Excel 23 / 读屏 15 / OCR 17，共 150 条断言，全过。**
 
 ## 十四、验证记录
 
@@ -243,8 +257,8 @@ java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
 
 | 项 | 证据 |
 |---|---|
-| 构建 | `aapt2 → javac(11 个源文件) → d8 → zipalign → apksigner` 全绿，APK 95,417 字节 |
-| 版本 | `aapt2 dump badging` → versionCode=22, versionName=1.5.1 |
+| 构建 | `aapt2 → javac(12 个源文件) → d8 → zipalign → apksigner` 全绿，APK 12,489,576 字节 |
+| 版本 | `aapt2 dump badging` → versionCode=23, versionName=1.6.0 |
 | 通知监听 | `dumpsys notification` 显示服务已绑定，`onNotificationPosted` 收到并解析 |
 | 自动记账 | 模拟支付通知 → 入库 `19.90 餐饮(瑞幸)`、`35.50 交通(滴滴)`、`88.00 收入(收款到账)` |
 | 噪声过滤 | 「验证码 123456」类通知被丢弃，未入库 |
@@ -271,6 +285,10 @@ java -Dfile.encoding=UTF-8 -cp E:\t4 ScreenParserTest
 | 导入配对（#2/#3） | 一次导入里每条自动记录只配对一行；导出的 CSV 增加毫秒时间戳列，导回不再因秒级截断变成两笔 |
 | 日志不含正文（#4） | 调试日志只留包名与长度，不再打印通知正文 |
 | 结余不依赖预算 | 预算未设置时首页仍显示 `收入 ¥0.00　结余 -¥155.54` |
+| 首页入口（1.6.0） | 点右下角「+」弹出：手动记一笔 / 截图识别（支付成功截图） / 导入账单（Excel / CSV） |
+| 截图 OCR（1.6.0） | 选一张「支付成功 ¥199.00 收款方 测试旗舰店 2026-12-14 15:30:22」截图 → 弹窗预填 `199.00 / 支出 / 购物 / 测试旗舰店 / 2026-12-14 15:30`，保存后入库 1 条 |
+| 截图去重询问（1.6.0） | 同一张截图再识别一次：弹「疑似重复」→ 选跳过仍 1 条；选「仍然记入」变 2 条 |
+| 导入去重询问（1.6.0） | 同一份 18 行 CSV 导第二次：弹「发现 18 条重复」→ 选「跳过重复」仍 20 条 |
 | 后台白名单 | 允许后 `dumpsys deviceidle whitelist` 出现本应用 |
 
 

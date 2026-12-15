@@ -110,6 +110,11 @@ public class Db extends SQLiteOpenHelper {
         }
     }
 
+    /** 强制插入（用户确认「仍然记入」时用）：跳过所有去重检查 */
+    public long insertForced(Txn t) {
+        return rawInsert(t, "force|" + t.ts + "|" + t.cents + "|" + t.kind + "|" + System.nanoTime());
+    }
+
     /** 时间窗内是否已有正文完全相同的记录（用于拦同一条通知的重复投递）。 */
     public boolean existsSameRaw(String raw, long fromTs, long toTs) {
         Cursor c = getReadableDatabase().rawQuery(
