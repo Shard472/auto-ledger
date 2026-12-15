@@ -1505,7 +1505,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.8.1 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.8.2 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1803,7 +1803,7 @@ public class MainActivity extends Activity {
                     .addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<com.google.mlkit.vision.text.Text>() {
                         @Override
                         public void onSuccess(com.google.mlkit.vision.text.Text text) {
-                            onOcrDone(text);
+                            onOcrDone(text, img);
                         }
                     })
                     .addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
@@ -1833,7 +1833,7 @@ public class MainActivity extends Activity {
                     int top = r == null ? 0 : r.top;
                     int bottom = r == null ? 0 : r.bottom;
                     int left = r == null ? 0 : r.left;
-                    out.add(new OcrParser.Line(line.getText(), top, bottom, left));
+                    out.add(new OcrParser.Line(line.getText(), top, bottom, left, line.getConfidence()));
                 }
             }
         } catch (Throwable ignored) {
@@ -1841,15 +1841,39 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    private void onOcrDone(com.google.mlkit.vision.text.Text ot) {
+    /** OCR 商户名对齐账本：认错字/多字/截断时改用账本里的标准商户名，并套用历史分类 */
+    private void fixOcrMerchant(OcrParser.Hit h) {
+        if (h == null || h.merchant == null || h.merchant.trim().length() < 2) return;
+        MerchantFix.Result r = db.fixMerchant(h.merchant);
+        if (r == null || !r.corrected) return;
+        h.merchant = r.name;
+        h.correctedFrom = r.from;
+        String cat = db.resolveCategory(h.merchant, "");
+        if (cat == null || cat.isEmpty()) cat = db.historyCategory(h.merchant);
+        if (cat != null && !cat.isEmpty()) {
+            h.category = cat;
+        } else {
+            h.category = Rules.guessCategory(h.merchant, h.merchant, h.kind);
+        }
+    }
+
+    private void onOcrDone(com.google.mlkit.vision.text.Text ot, final Bitmap img) {
         String text = ot.getText();
+        java.util.List<OcrParser.Line> lines = ocrLines(ot);
         // 账单列表截图（一图多笔）：按每行坐标聚成视觉行再配对，绝不把「支出/收入」汇总当交易
-        OcrParser.Bill bill = OcrParser.parseBill(ocrLines(ot));
+        final OcrParser.Bill bill = OcrParser.parseBill(lines);
         if (bill.billLike && !bill.items.isEmpty()) {
-            showBillPreview(bill.items);
+            // 金额二次复核：右侧金额列放大再认一遍，两次不一致的行会标出来（3/5 容易认错）
+            recheckAmountsAsync(img, bill, new Runnable() {
+                @Override
+                public void run() {
+                    for (OcrParser.Hit h : bill.items) fixOcrMerchant(h);
+                    showBillPreview(bill);
+                }
+            });
             return;
         }
-        OcrParser.Hit h = OcrParser.parse(text);
+        OcrParser.Hit h = OcrParser.parse(text, lines);
         if (h.cents <= 0) {
             new AlertDialog.Builder(this)
                     .setTitle("没认出金额")
@@ -1859,6 +1883,7 @@ public class MainActivity extends Activity {
                     .show();
             return;
         }
+        fixOcrMerchant(h);
         Txn pre = new Txn();
         pre.ts = h.ts > 0 ? h.ts : System.currentTimeMillis();
         pre.cents = h.cents;
@@ -1866,16 +1891,75 @@ public class MainActivity extends Activity {
         pre.merchant = h.merchant;
         pre.category = db.resolveCategory(h.merchant, h.category);
         pre.note = "截图识别";
-        showTxnDialog(pre, "截图识别结果", true);
+        String title = "截图识别结果";
+        if (h.correctedFrom != null && !h.correctedFrom.isEmpty()) title += "（商户已按账本纠正）";
+        if (h.uncertain) title += "（金额请核对）";
+        showTxnDialog(pre, title, true);
     }
 
+    /**
+     * 金额二次复核：裁出右侧金额列、放大 2 倍再 OCR，逐行比对金额。
+     * 两次不一致的行标「复核不一致」（3/5 这类数字最容易认错）；复核失败不影响主流程。
+     */
+    private void recheckAmountsAsync(final Bitmap img, final OcrParser.Bill bill, final Runnable done) {
+        try {
+            final int x0 = img.getWidth() * 50 / 100;
+            final int w = img.getWidth() - x0;
+            final int h = img.getHeight();
+            if (w < 60 || h < 60) {
+                done.run();
+                return;
+            }
+            Bitmap crop = Bitmap.createBitmap(img, x0, 0, w, h);
+            int nw = Math.min(1600, w * 2);
+            final float scale = (float) nw / w;
+            int nh = (int) ((long) h * nw / w);
+            Bitmap big = Bitmap.createScaledBitmap(crop, nw, nh, true);
+            com.google.mlkit.vision.text.TextRecognizer rec =
+                    com.google.mlkit.vision.text.TextRecognition.getClient(
+                            new com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions.Builder().build());
+            rec.process(com.google.mlkit.vision.common.InputImage.fromBitmap(big, 0))
+                    .addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<com.google.mlkit.vision.text.Text>() {
+                        @Override
+                        public void onSuccess(com.google.mlkit.vision.text.Text text) {
+                            try {
+                                java.util.List<OcrParser.Line> ls = new java.util.ArrayList<OcrParser.Line>();
+                                for (com.google.mlkit.vision.text.Text.TextBlock b : text.getTextBlocks()) {
+                                    for (com.google.mlkit.vision.text.Text.Line line : b.getLines()) {
+                                        android.graphics.Rect r = line.getBoundingBox();
+                                        int top = r == null ? 0 : Math.round(r.top / scale);
+                                        int bottom = r == null ? 0 : Math.round(r.bottom / scale);
+                                        ls.add(new OcrParser.Line(line.getText(), top, bottom, x0, line.getConfidence()));
+                                    }
+                                }
+                                int mm = OcrParser.recheckAmounts(bill, ls);
+                            } catch (Throwable ignored) {
+                            }
+                            done.run();
+                        }
+                    })
+                    .addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
+                        @Override
+                        public void onFailure(Exception e) {
+                            done.run();
+                        }
+                    });
+        } catch (Throwable t) {
+            done.run();
+        }
+    }
+
+
+
     /** 账单列表截图识别结果：逐笔列出、可勾选、可逐笔修改，确认后一笔一笔入账 */
-    private void showBillPreview(final java.util.List<OcrParser.Hit> items) {
+    private void showBillPreview(final OcrParser.Bill bill) {
+        final java.util.List<OcrParser.Hit> items = bill.items;
         final LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         Ui.pad(root, this, 18, 16, 18, 8);
         root.addView(Ui.tv(this, "识别到 " + items.size() + " 笔交易", 17, Ui.TEXT, true));
-        TextView tip = Ui.tv(this, "勾选要导入的；点某一行可改商户 / 金额 / 分类，每笔单独入账，不会用汇总数", 11, Ui.HINT, false);
+        final TextView tip = Ui.tv(this, "", 11, Ui.HINT, false);
+        tip.setLineSpacing(dp(2), 1f);
         Ui.pad(tip, this, 0, 4, 0, 8);
         root.addView(tip);
 
@@ -1920,6 +2004,15 @@ public class MainActivity extends Activity {
                     mid.addView(Ui.tv(MainActivity.this, h.merchant, 13, Ui.TEXT, false));
                     String sub = (h.kind == 1 ? "收入" : "支出") + (h.ts > 0 ? " · " + fullTime(h.ts) : " · 时间未识别");
                     mid.addView(Ui.tv(MainActivity.this, sub, 10, Ui.HINT, false));
+                    if (h.altCents > 0) {
+                        mid.addView(Ui.tv(MainActivity.this,
+                                "⚠ 放大复核读到 ¥" + Ui.money(h.altCents) + "，与上面金额不一致，请核对", 10, Ui.EXP, false));
+                    } else if (h.uncertain) {
+                        mid.addView(Ui.tv(MainActivity.this, "⚠ 金额置信度低，请核对（3/5 这类数字易认错）", 10, Ui.EXP, false));
+                    }
+                    if (h.correctedFrom != null && !h.correctedFrom.isEmpty()) {
+                        mid.addView(Ui.tv(MainActivity.this, "已按账本纠正，原识别为「" + h.correctedFrom + "」", 10, Ui.HINT, false));
+                    }
                     row.addView(mid);
 
                     row.addView(Ui.tv(MainActivity.this, (h.kind == 1 ? "+¥" : "-¥") + Ui.money(h.cents), 14,
@@ -1937,6 +2030,7 @@ public class MainActivity extends Activity {
                     rlp.bottomMargin = dp(2);
                     list.addView(row, rlp);
                 }
+                tip.setText(billTip(bill, items));
             }
         };
         rebuildHolder[0] = rebuild;
@@ -1992,6 +2086,24 @@ public class MainActivity extends Activity {
                 }
             }
         });
+    }
+
+    /**
+     * 预览顶部说明。注意：不拿账单顶部「支出/收入合计」做校验——截图可能没截全，合计不一定等于可见明细之和。
+     * 只提示逐行的置信度低 / 已按账本纠正。
+     */
+    private static String billTip(OcrParser.Bill bill, java.util.List<OcrParser.Hit> items) {
+        boolean anyUncertain = false, anyFixed = false, anyAlt = false;
+        for (OcrParser.Hit h : items) {
+            if (h.altCents > 0) anyAlt = true;
+            if (h.uncertain) anyUncertain = true;
+            if (h.correctedFrom != null && !h.correctedFrom.isEmpty()) anyFixed = true;
+        }
+        StringBuilder sb = new StringBuilder("勾选要导入的；点某一行可改商户 / 金额 / 分类，每笔单独入账");
+        if (anyAlt) sb.append("\n⚠ 有行的金额「放大复核」与第一次不一致，已标出两次金额，请点开核对");
+        else if (anyUncertain) sb.append("\n⚠ 带「金额置信度低」的行请重点核对（3/5 这类数字最容易认错）");
+        if (anyFixed) sb.append("\n带「已按账本纠正」的行是照你账本里的商户名改的，可点开再确认");
+        return sb.toString();
     }
 
     /** 预览里改一笔：商户 / 金额 / 收支 / 分类，改完刷新列表 */
@@ -2124,6 +2236,8 @@ public class MainActivity extends Activity {
                 h.kind = kind[0];
                 // 分类以用户在这张弹窗里选中的为准（改了商户也不会偷偷覆盖你的选择）
                 h.category = db.resolveCategory(newMerchant, category[0]);
+                // 用户确认过的商户/分类记进记忆表：下次识别直接套用
+                db.rememberMerchant(h.merchant, h.category);
                 d.dismiss();
                 onDone.run();
             }

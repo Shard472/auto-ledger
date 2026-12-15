@@ -489,6 +489,50 @@ public class Db extends SQLiteOpenHelper {
         }
     }
 
+    /**
+     * 截图 OCR 商户名纠错：优先商户记忆（用户确认过的），其次账本历史商户（按出现次数）。
+     * 找不到高置信匹配就原样返回。
+     */
+    public MerchantFix.Result fixMerchant(String ocr) {
+        java.util.List<String> memory = new java.util.ArrayList<String>();
+        java.util.List<String> history = new java.util.ArrayList<String>();
+        try {
+            Cursor c = getReadableDatabase().rawQuery("SELECT merchant FROM merchant_rule", null);
+            while (c.moveToNext()) {
+                String m = c.getString(0);
+                if (m != null && !m.isEmpty()) memory.add(m);
+            }
+            c.close();
+            Cursor c2 = getReadableDatabase().rawQuery(
+                    "SELECT merchant, COUNT(*) c FROM txn WHERE merchant<>'' "
+                            + "GROUP BY merchant ORDER BY c DESC LIMIT 150", null);
+            while (c2.moveToNext()) {
+                String m = c2.getString(0);
+                if (m != null && !m.isEmpty()) history.add(m);
+            }
+            c2.close();
+        } catch (Throwable t) {
+            android.util.Log.e("AutoLedger", "fixMerchant load failed: " + t, t);
+        }
+        return MerchantFix.fix(ocr, memory, history);
+    }
+
+    /** 某个商户在账本历史里最常用的分类（优先非「其他」）；没有返回 ""。 */
+    public String historyCategory(String merchant) {
+        String key = normMerchant(merchant);
+        if (key.isEmpty()) return "";
+        try {
+            Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT category, COUNT(*) c FROM txn WHERE LOWER(merchant)=? AND category<>'' "
+                            + "GROUP BY category ORDER BY (category='其他') ASC, c DESC LIMIT 1",
+                    new String[]{key});
+            String v = c.moveToFirst() ? c.getString(0) : "";
+            c.close();
+            return v == null ? "" : v;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
     /** 记忆优先，没有就用默认分类。 */
     public String resolveCategory(String merchant, String fallback) {
         String remembered = categoryForMerchant(merchant);

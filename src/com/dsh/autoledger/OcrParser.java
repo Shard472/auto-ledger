@@ -5,18 +5,27 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 把截图 OCR 出来的文字解析成一条账目（纯 Java，可单测）。
- * 只做"尽量猜"，最终由用户在确认弹窗里改。
+ * 把截图 OCR 出来的文字解析成账目（纯 Java，可单测）。
+ * 只做"尽量猜"，最终由用户在确认/勾选弹窗里改。
  */
 public final class OcrParser {
 
     public static final class Hit {
-        public long cents;        // 0 = 没认出金额
-        public long ts;           // 0 = 没认出时间（用当前时间）
-        public int kind = 0;      // 0 支出 / 1 收入
+        public long cents;             // 0 = 没认出金额
+        public long ts;                // 0 = 没认出时间（用当前时间）
+        public int kind = 0;           // 0 支出 / 1 收入
         public String merchant = "";
         public String category = "";
+        public boolean uncertain;      // 金额行置信度偏低：弹窗里标「请核对」
+        public long altCents;          // 放大复核读到的另一个金额（0=没复核/一致）
+        public int altKind = -1;       // 放大复核读到的收支方向（-1=没复核）
+        public int amtCenter;          // 金额行的纵向中心（像素），二次复核用
+        public int amtTol;             // 金额行高度容差（像素）
+        public String correctedFrom = "";   // 商户名被账本纠正前的原文（空=没纠正）
     }
+
+    /** 低于这个置信度的金额行会标「请核对」（3/5 这类数字最容易认错） */
+    public static final float LOW_CONF = 0.80f;
 
     private static final String[] LABELS = {
             "收款方", "收款人", "商户名称", "商户", "商家", "收款商户", "付款给", "对方", "交易对方"
@@ -35,18 +44,42 @@ public final class OcrParser {
     private static final Pattern AMOUNT_ONLY = Pattern.compile(
             "^[¥￥]?\\s*([+-])?\\s*(\\d[\\d,]*\\.\\d{2})\\s*$");
 
-    /** ML Kit 的一行文字（带纵向坐标，用来把「商户」和右边的「金额」拼成一行） */
+    /** 单笔页面上的金额标签：优先按标签取，避免取到原价/优惠/余额（顺序=优先级） */
+    private static final Pattern[] LABELED_PAY = {
+            Pattern.compile("(?:实付款|实付金额|实付|实际支付|实际付款)\\s*[:：]?\\s*[¥￥]?\\s*(\\d[\\d,]*(?:\\.\\d{1,2})?)"),
+            Pattern.compile("(?:支付金额|付款金额|交易金额|付款总额)\\s*[:：]?\\s*[¥￥]?\\s*(\\d[\\d,]*(?:\\.\\d{1,2})?)")
+    };
+    /** 合计类标签：前面带「优惠/红包/立减/积分/余额/原价/退款」时不算实付 */
+    private static final Pattern[] LABELED_TOTAL = {
+            Pattern.compile("(?:应付金额|应付|合计|总计|共计)\\s*[:：]?\\s*[¥￥]?\\s*(\\d[\\d,]*(?:\\.\\d{1,2})?)")
+    };
+    /** 原价/订单金额类：只在没有更准的标签时才用 */
+    private static final Pattern[] LABELED_ORDER = {
+            Pattern.compile("(?:订单金额|商品总价|商品金额)\\s*[:：]?\\s*[¥￥]?\\s*(\\d[\\d,]*(?:\\.\\d{1,2})?)")
+    };
+    private static final Pattern NEG_PREFIX = Pattern.compile("(?:优惠|红包|立减|积分|折扣|余额|原价|退款|退回|减免)");
+    private static final Pattern YEAR = Pattern.compile("(20\\d{2})\\s*年");
+    private static final Pattern AMOUNT_TOKEN = Pattern.compile(
+            "[¥￥]\\s*\\d[\\d,]*\\.\\d{1,2}|\\d[\\d,]*\\.\\d{1,2}\\s*元|\\d[\\d,]*\\.\\d{2}");
+
+    /** ML Kit 的一行文字（带纵向坐标与置信度） */
     public static final class Line {
         public final String text;
         public final int top;
         public final int bottom;
         public final int left;
+        public final float confidence;
 
         public Line(String text, int top, int bottom, int left) {
+            this(text, top, bottom, left, 1f);
+        }
+
+        public Line(String text, int top, int bottom, int left, float confidence) {
             this.text = text == null ? "" : text;
             this.top = top;
             this.bottom = bottom;
             this.left = left;
+            this.confidence = confidence;
         }
     }
 
@@ -56,22 +89,86 @@ public final class OcrParser {
         public final java.util.List<Hit> items = new java.util.ArrayList<Hit>();
     }
 
-    private static final Pattern YEAR = Pattern.compile("(20\\d{2})\\s*年");
-
     private static final String[] BILL_NOISE = {
             "账单", "筛选交易", "查找交易", "收支统计", "全部交易", "收支明细", "搜索", "统计",
             "本月", "上月", "已全部加载", "没有更多", "支出统计", "收入统计"
     };
 
     /**
+     * OCR 常把半角符号认成全角/数学符号：统一成半角，避免金额行漏识别。
+     * 只处理符号、全角数字和全角点，不动中文标点（商户名里可能有）。
+     */
+    static String normalize(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '＋': sb.append('+'); break;
+                case '－': sb.append('-'); break;
+                case '−': sb.append('-'); break;   // U+2212 数学减号
+                case '–': sb.append('-'); break;   // U+2013
+                case '—': sb.append('-'); break;   // U+2014
+                case '．': sb.append('.'); break;
+                case '￥': sb.append('¥'); break;
+                default:
+                    if (c >= '０' && c <= '９') sb.append((char) ('0' + (c - '０')));
+                    else sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static long toCents(String s) {
+        if (s == null) return -1;
+        return Rules.toCents(s.replace(",", "").trim());
+    }
+
+    /** 先按「实付 / 支付金额 / 合计」等标签取金额；取不到再交给通用规则 */
+    static long findLabeledAmount(String text) {
+        for (Pattern p : LABELED_PAY) {
+            Matcher m = p.matcher(text);
+            while (m.find()) {
+                long c = toCents(m.group(1));
+                if (c > 0) return c;
+            }
+        }
+        for (Pattern p : LABELED_TOTAL) {
+            Matcher m = p.matcher(text);
+            while (m.find()) {
+                int from = Math.max(0, m.start() - 6);
+                String pre = text.substring(from, m.start());
+                if (NEG_PREFIX.matcher(pre).find()) continue;   // 优惠合计 / 红包总计…
+                long c = toCents(m.group(1));
+                if (c > 0) return c;
+            }
+        }
+        for (Pattern p : LABELED_ORDER) {
+            Matcher m = p.matcher(text);
+            while (m.find()) {
+                long c = toCents(m.group(1));
+                if (c > 0) return c;
+            }
+        }
+        return 0;
+    }
+
+    /**
      * 解析「账单列表」截图（一图多笔）。
-     * ML Kit 返回的文字块顺序不等于阅读顺序（往往先左列商户/日期、再右列金额），
-     * 所以按每行的纵向坐标聚成"视觉行"，同一行里的「商户 + 金额」配对；
-     * 下一行的日期归给上一笔。汇总行（支出¥… 收入¥…）直接丢弃。
+     * ML Kit 的文字块顺序≠阅读顺序（先左列商户/日期、再右列金额），按纵向坐标聚成视觉行，
+     * 同行里「商户 + 金额」配对、下一行日期归上一笔；汇总行（支出¥… 收入¥…）只取合计值，不当交易。
      */
     public static Bill parseBill(java.util.List<Line> lines) {
         Bill out = new Bill();
         if (lines == null || lines.isEmpty()) return out;
+
+        // 归一化符号/全角数字（保留原坐标与置信度）
+        java.util.List<Line> norm = new java.util.ArrayList<Line>(lines.size());
+        for (Line l : lines) {
+            String t = normalize(l.text);
+            norm.add(t.equals(l.text) ? l : new Line(t, l.top, l.bottom, l.left, l.confidence));
+        }
+        lines = norm;
 
         int dateCount = 0, amtCount = 0;
         for (Line l : lines) {
@@ -136,8 +233,11 @@ public final class OcrParser {
             for (Line x : row) all.append(x.text).append(' ');
             String rowText = all.toString().trim();
 
-            // 汇总行：同时有支出和收入，绝不是一笔交易
+            // 顶部汇总行（支出¥… 收入¥…）：一律跳过，既不当交易，也不拿来算账/校验
+            // —— 截图可能没截全，顶部合计不一定等于可见明细之和，不能依赖它。
             if (rowText.contains("支出") && rowText.contains("收入")) continue;
+            if (rowText.matches("^支出\\s*[¥￥]?\\s*[\\d,]+\\.\\d{1,2}\\s*$")) continue;
+            if (rowText.matches("^收入\\s*[¥￥]?\\s*[\\d,]+\\.\\d{1,2}\\s*$")) continue;
             if (isBillNoise(rowText)) continue;
 
             Line amountLine = null;
@@ -194,7 +294,7 @@ public final class OcrParser {
             Matcher am = SIGNED_AMOUNT.matcher(amountLine.text);
             if (!am.find()) continue;
             String sign = am.group(1);
-            long cents = Rules.toCents(am.group(2));
+            long cents = toCents(am.group(2));
             if (cents <= 0) continue;
 
             if (merchant.isEmpty()) merchant = pendingMerchant;
@@ -210,6 +310,9 @@ public final class OcrParser {
             h.merchant = merchant;
             h.ts = pendingTime;
             h.category = Rules.guessCategory(merchant, merchant, h.kind);
+            h.uncertain = amountLine.confidence > 0f && amountLine.confidence < LOW_CONF;
+            h.amtCenter = (amountLine.top + amountLine.bottom) / 2;
+            h.amtTol = Math.max(20, amountLine.bottom - amountLine.top);
             out.items.add(h);
             pendingMerchant = "";
             pendingTime = 0;
@@ -217,6 +320,44 @@ public final class OcrParser {
         return out;
     }
 
+    /**
+     * 金额二次复核：拿「放大后的右列金额区」再识别一遍，和第一次的金额逐行比对。
+     * 对不上的行标 uncertain 并记下复核值 altCents（3/5 这类数字最容易认错，两次不一致就提示人看）。
+     * @param amountLines 复核图里的行（已换算回原图坐标）
+     * @return 不一致的行数
+     */
+    public static int recheckAmounts(Bill bill, java.util.List<Line> amountLines) {
+        if (bill == null || amountLines == null) return 0;
+        int mismatches = 0;
+        for (Hit h : bill.items) {
+            if (h.amtCenter <= 0) continue;
+            long bestCents = 0;
+            int bestKind = -1;
+            int bestDist = Integer.MAX_VALUE;
+            for (Line l : amountLines) {
+                String s = normalize(l.text);
+                Matcher m = SIGNED_AMOUNT.matcher(s);
+                if (!m.find()) continue;
+                int cy = (l.top + l.bottom) / 2;
+                int dist = Math.abs(cy - h.amtCenter);
+                if (dist > h.amtTol) continue;
+                long c = toCents(m.group(2));
+                if (c <= 0) continue;
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    bestCents = c;
+                    bestKind = "+".equals(m.group(1)) ? 1 : 0;
+                }
+            }
+            if (bestCents > 0 && (bestCents != h.cents || bestKind != h.kind)) {
+                h.uncertain = true;
+                h.altCents = bestCents;
+                h.altKind = bestKind;
+                mismatches++;
+            }
+        }
+        return mismatches;
+    }
     private static long toMillis(int year, Matcher dm) {
         try {
             int mo = Integer.parseInt(dm.group(1));
@@ -244,18 +385,47 @@ public final class OcrParser {
         if (line.length() > 30) return true;
         return line.matches(".*(筛选|查找|统计|账单|收支).*");
     }
+
     public static Hit parse(String ocrText) {
         Hit h = new Hit();
         if (ocrText == null || ocrText.trim().isEmpty()) return h;
-        String text = ocrText.trim();
+        String text = normalize(ocrText.trim());
 
-        long cents = Rules.findCents(text);
+        long cents = findLabeledAmount(text);
+        if (cents <= 0) cents = Rules.findCents(text);
         h.cents = cents > 0 ? cents : 0;
         h.kind = Rules.guessKind(text);
         h.merchant = findMerchant(text);
         h.ts = findTime(text);
         h.category = Rules.guessCategory(h.merchant, text, h.kind);
         return h;
+    }
+
+    /** 带 OCR 行信息：金额所在行置信度偏低时标 uncertain */
+    public static Hit parse(String ocrText, java.util.List<Line> lines) {
+        Hit h = parse(ocrText);
+        if (h.cents <= 0 || lines == null || lines.isEmpty()) return h;
+        float conf = 1f;
+        boolean found = false;
+        for (Line l : lines) {
+            String s = normalize(l.text);
+            if (!mentionsAmount(s, h.cents)) continue;
+            if (l.confidence > 0f && l.confidence < conf) conf = l.confidence;
+            found = true;
+        }
+        if (found && conf < LOW_CONF) h.uncertain = true;
+        return h;
+    }
+
+    /** 这一行文字里是否出现了等于 cents 的金额（带小数或 ¥/元 的才算，避免把日期当金额） */
+    static boolean mentionsAmount(String line, long cents) {
+        if (line == null || cents <= 0) return false;
+        Matcher m = AMOUNT_TOKEN.matcher(normalize(line));
+        while (m.find()) {
+            String tok = m.group().replaceAll("[¥￥元\\s]", "");
+            if (toCents(tok) == cents) return true;
+        }
+        return false;
     }
 
     /** 先按「标签行 + 下一行」找；找不到再用 Rules 里的句式正则 */
