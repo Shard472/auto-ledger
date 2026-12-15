@@ -190,14 +190,20 @@ public class MainActivity extends Activity {
         android.content.SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
         boolean was = sp.getBoolean("a11y_was_on", false);
         if (on) {
-            if (!was) {
+            if (was) {
+                // 无障碍一直开着：清掉可能还挂着的「被关闭」提醒
+                Notify.a11yBack(this);
+            } else {
                 sp.edit().putBoolean("a11y_was_on", true).remove("a11y_unbind_ts").apply();
+                Notify.a11yBack(this);
             }
         } else if (was) {
             long recorded = sp.getLong("a11y_unbind_ts", 0);
             sp.edit().putBoolean("a11y_was_on", false)
                     .putLong("a11y_unbind_ts", recorded > 0 ? recorded : System.currentTimeMillis())
                     .apply();
+            // 进程被杀期间被关掉的话，onUnbind 的通知发不出去；这里补一条（已提醒过不会重复）
+            Notify.a11yOff(this);
             Toast.makeText(this, "无障碍读屏被系统关掉了，之后的支付可能漏记。设置里已显示时间，重新开启即可。",
                     Toast.LENGTH_LONG).show();
         }
@@ -1308,7 +1314,7 @@ public class MainActivity extends Activity {
             long unboundAt = getSharedPreferences(PREF, MODE_PRIVATE).getLong("a11y_unbind_ts", 0);
             if (unboundAt > 0) {
                 TextView last = Ui.tv(this, "上次发现被关闭：" + fullTime(unboundAt)
-                                + "（多由系统或省电策略解除，重新打开即可恢复）",
+                                + "（多由系统或省电策略解除，重新打开即可恢复；关闭时会立刻发通知提醒）",
                         11, Ui.EXP, false);
                 Ui.pad(last, this, 16, 0, 16, 12);
                 auto.addView(last);
@@ -1475,7 +1481,7 @@ public class MainActivity extends Activity {
                 }));
         col.addView(data);
 
-        TextView about = Ui.tv(this, "小账 v1.7.2 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
+        TextView about = Ui.tv(this, "小账 v1.8.0 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
         about.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);

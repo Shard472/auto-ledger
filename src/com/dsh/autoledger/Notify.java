@@ -18,8 +18,11 @@ public class Notify {
 
     public static final String CH_BUDGET = "budget";
     public static final String CH_CAPTURE = "capture";
+    public static final String CH_WATCH = "watch";
     public static final String K_CONFIRM = "confirm_notify";
+    private static final String K_A11Y_OFF = "a11y_off_notified";
     private static final int ID_BUDGET = 1001;
+    private static final int ID_WATCH = 1002;
     private static final long ALERT_GAP_MS = 6L * 3600L * 1000L; // 6 小时最多提醒一次
 
     static long monthStart(int offset) {
@@ -137,6 +140,64 @@ public class Notify {
             nm.notify((int) ((ts / 1000L) & 0x7fffffff), b.build());
         } catch (Throwable t) {
             android.util.Log.e("AutoLedger", "confirmCapture failed: " + t, t);
+        }
+    }
+
+    static void ensureWatchChannel(Context c) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (nm.getNotificationChannel(CH_WATCH) != null) return;
+        NotificationChannel ch = new NotificationChannel(CH_WATCH, "权限提醒",
+                NotificationManager.IMPORTANCE_HIGH);   // 会弹横幅，关掉了必须让人当场看见
+        ch.setDescription("无障碍读屏被关闭时立刻提醒");
+        ch.enableVibration(true);
+        nm.createNotificationChannel(ch);
+    }
+
+    /**
+     * 无障碍读屏被系统关闭时立刻发通知（横幅 + 声音/震动），点通知直接去无障碍设置。
+     * 同一次关闭只提醒一次；重新开启后由 a11yBack() 清掉并允许下次再提醒。
+     */
+    public static void a11yOff(Context c) {
+        try {
+            SharedPreferences p = c.getSharedPreferences("app", Context.MODE_PRIVATE);
+            if (p.getBoolean(K_A11Y_OFF, false)) return;   // 已经提醒过，不刷屏
+            if (!canPost(c)) return;                        // 没给通知权限就只能靠打开 App 时的 Toast
+            ensureWatchChannel(c);
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            Intent open = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(c, 2, open, PendingIntent.FLAG_IMMUTABLE);
+
+            Notification.Builder b = new Notification.Builder(c, CH_WATCH);
+            b.setSmallIcon(R.drawable.ic_stat)
+                    .setContentTitle("无障碍读屏被关闭了")
+                    .setContentText("之后的支付可能漏记商户或漏账，点这里重新开启")
+                    .setStyle(new Notification.BigTextStyle().bigText(
+                            "无障碍读屏被系统关掉了：之后的支付可能漏记商户，甚至漏账。"
+                                    + "点这里去「设置 → 无障碍」重新开启「小账」。"))
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .setCategory(Notification.CATEGORY_ALARM)
+                    .setPriority(Notification.PRIORITY_HIGH);
+            nm.notify(ID_WATCH, b.build());
+            p.edit().putBoolean(K_A11Y_OFF, true).apply();
+        } catch (Throwable t) {
+            android.util.Log.e("AutoLedger", "a11yOff notify failed: " + t, t);
+        }
+    }
+
+    /** 无障碍重新开启后调用：清掉提醒，并允许下次关闭时再提醒。 */
+    public static void a11yBack(Context c) {
+        try {
+            c.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+                    .putBoolean(K_A11Y_OFF, false).apply();
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(ID_WATCH);
+        } catch (Throwable ignored) {
         }
     }
 

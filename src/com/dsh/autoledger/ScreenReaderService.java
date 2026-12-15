@@ -1,7 +1,11 @@
 package com.dsh.autoledger;
 
 import android.accessibilityservice.AccessibilityService;
+import android.content.Context;
 import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -58,13 +62,31 @@ public class ScreenReaderService extends AccessibilityService {
         sConnected = true;
         db = Db.get(this);
         getSharedPreferences("app", MODE_PRIVATE).edit()
-                .putBoolean("a11y_bound_once", true).apply();
+                .putBoolean("a11y_bound_once", true)
+                .putBoolean("a11y_was_on", true)
+                .apply();
+        // 重新开启成功：把「被关闭」的提醒清掉，也允许下次再提醒
+        Notify.a11yBack(this);
         android.util.Log.i("AutoLedger", "screen reader connected");
+    }
+
+    /** 系统「设置 → 无障碍」里本应用当前是否还勾着 */
+    private boolean a11yStillEnabled() {
+        try {
+            String flat = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (flat == null) return false;
+            return flat.contains(getPackageName() + "/" + ScreenReaderService.class.getName())
+                    || flat.contains(getPackageName() + "/.ScreenReaderService");
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     @Override
     public boolean onUnbind(Intent intent) {
         sConnected = false;
+        final Context ctx = getApplicationContext();
         // 记下被解绑的时间：设置页会显示，用来判断是系统/省电策略关的
         try {
             getSharedPreferences("app", MODE_PRIVATE).edit()
@@ -72,6 +94,24 @@ public class ScreenReaderService extends AccessibilityService {
         } catch (Throwable ignored) {
         }
         android.util.Log.i("AutoLedger", "screen reader unbound");
+        // 被关闭时立刻发横幅通知，别等用户下次打开 App 才发现。
+        // 系统可能先改设置再回调、也可能反过来，所以先查一次，1 秒后再确认一次。
+        try {
+            if (!a11yStillEnabled()) {
+                Notify.a11yOff(ctx);
+            } else {
+                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            if (!a11yStillEnabled()) Notify.a11yOff(ctx);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }, 1200L);
+            }
+        } catch (Throwable ignored) {
+        }
         return super.onUnbind(intent);
     }
 
