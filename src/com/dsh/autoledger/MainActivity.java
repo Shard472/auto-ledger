@@ -1,31 +1,48 @@
 package com.dsh.autoledger;
 
+import com.dsh.autoledger.recon.ReconcileActivity;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.app.Dialog;
 import android.app.TimePickerDialog;
+import android.animation.ObjectAnimator;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Typeface;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.media.ExifInterface;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.provider.MediaStore;
 import android.text.InputType;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.DatePicker;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -36,6 +53,8 @@ import android.widget.Toast;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.ByteArrayInputStream;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
@@ -50,6 +69,10 @@ public class MainActivity extends Activity {
     private static final String K_BUDGET = "budget_cents";
     private static final String K_DEDUP = "dedup_cross_app";
     private static final String K_DARK = "dark_mode";
+    private static final String K_THEME_MODE = "theme_mode";
+    private static final String K_SHOW_CHARACTER = "show_character";
+    private static final String K_SHOW_BUBBLE = "show_bubble";
+    private static final String K_CHAR_ANIM = "char_anim";
 
     private Db db;
     private FrameLayout content;
@@ -57,8 +80,13 @@ public class MainActivity extends Activity {
     private int tabIndex = 0;
     private int monthOffset = 0;
 
-    /** 统计页周期：0 = 本月，1 = 本周 */
+    /** 统计页周期：0 = 本月，1 = 本周，2 = 本年 */
     private int statsPeriod = 0;
+    private int statsOffset = 0;
+    /** 统计页标签：0 = 支出分类，1 = 收入分类，2 = 趋势 */
+    private int statsTab = 0;
+    boolean statsMerchantExpanded = false;
+    boolean statsIncomeExpanded = false;
     /** 账单页周期：0 = 按天，1 = 按周 */
     private int listPeriod = 0;
     /** 统计页里展开的周（key = 周一的毫秒） */
@@ -66,12 +94,12 @@ public class MainActivity extends Activity {
     /** 列表/统计页当前滚动位置，重绘后要还原，否则一展开就跳回顶部 */
     private int lastScrollY = 0;
     private int pendingScrollY = -1;
+    private final int[] tabScroll = new int[4];
     /** 账单页是否「全部收起」 */
     private boolean listCollapsedAll = false;
     /** 单独收起的日期（yyyy-MM-dd） */
     private final java.util.Set<String> collapsedDays = new java.util.HashSet<String>();
     /** 统计页里收起的分区 key */
-    private final java.util.Set<String> collapsedStats = new java.util.HashSet<String>();
     /** 当前列表里出现过的日期 key，供「全部收起」使用 */
     private final java.util.List<String> visibleDayKeys = new java.util.ArrayList<String>();
 
@@ -82,12 +110,35 @@ public class MainActivity extends Activity {
         String key;
     }
 
-    private final java.util.List<Fold> dayFolds = new java.util.ArrayList<Fold>();
-    private final java.util.List<Fold> statFolds = new java.util.ArrayList<Fold>();
-    private TextView foldAllBtn;
-    private TextView statFoldAllBtn;
+        // 明细筛选状态
+    private String detailQuery = "";
+    private int detailKind = -1;             // -1 全部，0 支出，1 收入
+    private String detailCategory = null;    // null 全部分类
+    private String detailMerchant = null;    // null 不筛选；"" 未填写商户；其它为精确商户名
+    private int detailSource = -1;           // -1 全部，0 自动，1 手动，2 导入
+    private int detailTimeMode = 0;          // 0 当前月，1 近 7 天，2 近 30 天，3 全部，4 指定区间
+    private long detailCustomFrom = 0;
+    private long detailCustomTo = 0;
+    private String detailCustomLabel = "";
+    private boolean detailSearchOpen = false;
+    private boolean detailReturnToStats = false;
 
-    private static final String[] TAB_NAMES = {"账单", "统计", "设置"};
+    // 全屏「记一笔」草稿
+    private Dialog entryDialog;
+    private boolean entryDirty = false;
+    private int entryKind = 0;
+    private String entryAmount = "";
+    private String entryCategory = "餐饮";
+    private String entryMerchant = "";
+    private String entryNote = "";
+    private Calendar entryCal = Calendar.getInstance();
+    private Txn entryExisting = null;
+    private int entryTab = 0;                // 0 手动，1 截图，2 导入
+    private TextView entryAmountView;
+    private FrameLayout entryContainer;
+    private ObjectAnimator charAnimator;
+
+    private static final String[] TAB_NAMES = {"首页", "明细", "统计", "设置"};
 
     private static final int REQ_EXPORT = 101;
     private static final int REQ_IMPORT = 102;
@@ -104,8 +155,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        boolean dark = resolveDarkTheme();
+        Ui.applyTheme(dark);
+        setTheme(dark ? R.style.AppThemeDark : R.style.AppTheme);
         super.onCreate(savedInstanceState);
-        Ui.applyTheme(getSharedPreferences(PREF, MODE_PRIVATE).getBoolean(K_DARK, true));
         applyWindowTheme();
         db = Db.get(this);
         setContentView(buildShell());
@@ -114,9 +167,22 @@ public class MainActivity extends Activity {
             tab = savedInstanceState.getInt("tab", 0);
             monthOffset = savedInstanceState.getInt("monthOffset", 0);
             statsPeriod = savedInstanceState.getInt("statsPeriod", 0);
+            statsOffset = savedInstanceState.getInt("statsOffset", 0);
+            statsTab = savedInstanceState.getInt("statsTab", 0);
             listPeriod = savedInstanceState.getInt("listPeriod", 0);
+            detailQuery = savedInstanceState.getString("detailQuery", "");
+            detailKind = savedInstanceState.getInt("detailKind", -1);
+            detailCategory = savedInstanceState.getString("detailCategory", null);
+            detailSource = savedInstanceState.getInt("detailSource", -1);
+            detailTimeMode = savedInstanceState.getInt("detailTimeMode", 0);
+            detailCustomFrom = savedInstanceState.getLong("detailCustomFrom", 0);
+            detailCustomTo = savedInstanceState.getLong("detailCustomTo", 0);
+            detailCustomLabel = savedInstanceState.getString("detailCustomLabel", "");
+            detailSearchOpen = savedInstanceState.getBoolean("detailSearchOpen", false);
+            detailReturnToStats = savedInstanceState.getBoolean("detailReturnToStats", false);
         }
         switchTab(tab);
+        AutoStatusPage.handleIntent(this, getIntent());
         askNotificationPermission();
     }
 
@@ -126,7 +192,71 @@ public class MainActivity extends Activity {
         out.putInt("tab", tabIndex);
         out.putInt("monthOffset", monthOffset);
         out.putInt("statsPeriod", statsPeriod);
+        out.putInt("statsOffset", statsOffset);
+        out.putInt("statsTab", statsTab);
         out.putInt("listPeriod", listPeriod);
+        out.putString("detailQuery", detailQuery);
+        out.putInt("detailKind", detailKind);
+        out.putString("detailCategory", detailCategory);
+        out.putInt("detailSource", detailSource);
+        out.putInt("detailTimeMode", detailTimeMode);
+        out.putLong("detailCustomFrom", detailCustomFrom);
+        out.putLong("detailCustomTo", detailCustomTo);
+        out.putString("detailCustomLabel", detailCustomLabel);
+        out.putBoolean("detailSearchOpen", detailSearchOpen);
+        out.putBoolean("detailReturnToStats", detailReturnToStats);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        AutoStatusPage.handleIntent(this, intent);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (entryDialog != null && entryDialog.isShowing()) {
+            closeEntry();
+            return;
+        }
+        if (tabIndex == 1 && detailReturnToStats) {
+            switchTab(2);
+            return;
+        }
+        if (tabIndex == 1 && detailSearchOpen) {
+            detailSearchOpen = false;
+            renderTab();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    private static final String THEME_SYSTEM = "system";
+    private static final String THEME_LIGHT = "light";
+    private static final String THEME_DARK = "dark";
+
+    private boolean systemDark() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private String themeMode() {
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        String mode = sp.getString(K_THEME_MODE, null);
+        if (THEME_DARK.equals(mode) || THEME_LIGHT.equals(mode) || THEME_SYSTEM.equals(mode)) {
+            return mode;
+        }
+        // 老版本只有 dark_mode 布尔值：保留用户的显式选择；没有设置过就跟随系统
+        if (sp.contains(K_DARK)) return sp.getBoolean(K_DARK, true) ? THEME_DARK : THEME_LIGHT;
+        return THEME_SYSTEM;
+    }
+
+    private boolean resolveDarkTheme() {
+        String mode = themeMode();
+        if (THEME_DARK.equals(mode)) return true;
+        if (THEME_LIGHT.equals(mode)) return false;
+        return systemDark();
     }
 
     /** 状态栏 / 导航栏 / 窗口底色跟着主题走 */
@@ -158,7 +288,10 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
                 != PackageManager.PERMISSION_GRANTED) {
+            SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+            if (sp.getBoolean("notif_perm_asked", false)) return;
             try {
+                sp.edit().putBoolean("notif_perm_asked", true).apply();
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIF);
             } catch (Throwable ignored) {
             }
@@ -168,6 +301,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        sounds.resume(this);
         IntentFilter f = new IntentFilter(LedgerService.ACTION_REFRESH);
         try {
             // Android 13+ 动态注册非系统广播必须声明导出标志，否则直接抛异常
@@ -179,38 +313,20 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             android.util.Log.e("AutoLedger", "register refresh receiver failed", t);
         }
-        // 权限状态可能变了：先检测再渲染（设置页要显示断开时间）
-        checkA11yDropped();
+        // A08：处理通知点击、无障碍状态核对/补发/兜底，并刷新已打开的运行状态页
+        AutoStatusPage.onHostResume(this);
         renderTab();
-    }
-
-    /** 无障碍被系统关掉时提示一次（本应用没有任何自动关闭它的代码） */
-    private void checkA11yDropped() {
-        boolean on = accessibilityEnabled();
-        android.content.SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
-        boolean was = sp.getBoolean("a11y_was_on", false);
-        if (on) {
-            if (was) {
-                // 无障碍一直开着：清掉可能还挂着的「被关闭」提醒
-                Notify.a11yBack(this);
-            } else {
-                sp.edit().putBoolean("a11y_was_on", true).remove("a11y_unbind_ts").apply();
-                Notify.a11yBack(this);
-            }
-        } else if (was) {
-            long recorded = sp.getLong("a11y_unbind_ts", 0);
-            sp.edit().putBoolean("a11y_was_on", false)
-                    .putLong("a11y_unbind_ts", recorded > 0 ? recorded : System.currentTimeMillis())
-                    .apply();
-            // 进程被杀期间被关掉的话，onUnbind 的通知发不出去；这里补一条（已提醒过不会重复）
-            Notify.a11yOff(this);
-            Toast.makeText(this, "无障碍读屏被系统关掉了，之后的支付可能漏记。设置里已显示时间，重新开启即可。",
-                    Toast.LENGTH_LONG).show();
-        }
+        LanCompanion.offer(this,null);
     }
 
     @Override
     protected void onPause() {
+        if(handoff!=null){
+            if(handoff.getParent() instanceof ViewGroup)((ViewGroup)handoff.getParent()).removeView(handoff);
+            handoff=null;
+        }
+        fish.pause();
+        sounds.pause();
         super.onPause();
         try {
             unregisterReceiver(refreshRx);
@@ -218,7 +334,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private int dp(float v) {
+    int dp(float v) {
         return Ui.dp(this, v);
     }
 
@@ -230,70 +346,99 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(Ui.BG);
         root.setFitsSystemWindows(true);
 
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.VERTICAL);
-        Ui.pad(head, this, 20, 18, 20, 6);
-        TextView title = Ui.tv(this, "小账", 26, Ui.TEXT, true);
-        TextView sub = Ui.tv(this, "本地记账 · 数据不出手机", 12, Ui.HINT, false);
-        LinearLayout.LayoutParams subLp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = dp(4);
-        head.addView(title);
-        head.addView(sub, subLp);
-        root.addView(head);
-
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        Ui.pad(bar, this, 12, 0, 12, 8);
-        tabs = new TextView[TAB_NAMES.length];
-        for (int i = 0; i < TAB_NAMES.length; i++) {
-            final int idx = i;
-            TextView t = Ui.tv(this, TAB_NAMES[i], 14, Ui.SUB, false);
-            t.setGravity(Gravity.CENTER);
-            Ui.pad(t, this, 0, 10, 0, 10);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lp.leftMargin = dp(2);
-            lp.rightMargin = dp(2);
-            t.setLayoutParams(lp);
-            t.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    switchTab(idx);
-                }
-            });
-            tabs[i] = t;
-            bar.addView(t);
-        }
-        root.addView(bar);
-
         content = new FrameLayout(this);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         root.addView(content, clp);
+
+        View topLine = new View(this);
+        topLine.setBackgroundColor(Ui.LINE);
+        root.addView(topLine, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(Ui.CARD);
+        Ui.pad(bar, this, 10, 6, 10, 6);
+        tabs = new TextView[TAB_NAMES.length];
+
+        bar.addView(bottomTab(0, "首页"));
+        bar.addView(bottomTab(1, "明细"));
+
+        FrameLayout plusCell = new FrameLayout(this);
+        plusCell.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        TextView plus = Ui.tv(this, "+", 28, Ui.ON_PRIMARY, false);
+        plus.setGravity(Gravity.CENTER);
+        plus.setBackground(Ui.round(this, Ui.PRIMARY, 28));
+        plus.setElevation(dp(4));
+        plus.setContentDescription("记一笔");
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(dp(56), dp(56),
+                Gravity.CENTER);
+        plus.setLayoutParams(plp);
+        plus.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showEntry(null);
+            }
+        });
+        plusCell.addView(plus);
+        bar.addView(plusCell);
+
+        bar.addView(bottomTab(2, "统计"));
+        bar.addView(bottomTab(3, "设置"));
+        root.addView(bar);
         return root;
     }
 
+    private TextView bottomTab(final int idx, String label) {
+        TextView t = Ui.tv(this, label, 12, Ui.SUB, false);
+        t.setGravity(Gravity.CENTER);
+        t.setMinHeight(dp(48));
+        Ui.pad(t, this, 0, 10, 0, 10);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        lp.leftMargin = dp(3);
+        lp.rightMargin = dp(3);
+        t.setLayoutParams(lp);
+        t.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (idx == 2 && tabIndex == 2) return;
+                switchTab(idx);
+            }
+        });
+        tabs[idx] = t;
+        return t;
+    }
+
     private void switchTab(int idx) {
+        if (idx < 0 || idx >= TAB_NAMES.length) return;
+        if (tabIndex == 1 && idx != 1) detailReturnToStats = false;
+        if (tabIndex >= 0 && tabIndex < tabScroll.length) tabScroll[tabIndex] = lastScrollY;
         tabIndex = idx;
-        lastScrollY = 0;
-        pendingScrollY = -1;
+        lastScrollY = tabScroll[idx];
+        pendingScrollY = lastScrollY;
         for (int i = 0; i < tabs.length; i++) {
+            if (tabs[i] == null) continue;
             boolean on = i == idx;
-            tabs[i].setTextColor(on ? Ui.TEXT : Ui.SUB);
+            tabs[i].setTextColor(on ? Ui.ACC : Ui.SUB);
             tabs[i].setTypeface(null, on ? Typeface.BOLD : Typeface.NORMAL);
-            tabs[i].setBackground(on ? Ui.round(this, Ui.CARD2, 12) : null);
+            tabs[i].setBackground(on ? Ui.round(this, Ui.SELECTED, 14) : null);
         }
         renderTab();
     }
 
     private void renderTab() {
         if (content == null) return;
+        stopCharAnimation();
         content.removeAllViews();
         View v;
-        if (tabIndex == 0) v = buildList();
-        else if (tabIndex == 1) v = buildStats();
-        else v = buildSettings();
+        if (tabIndex == 0) v = buildHome();
+        else if (tabIndex == 1) v = buildDetails();
+        else if (tabIndex == 2) v = buildStatsV2();
+        else v = buildSettingsV2();
         content.addView(v, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
@@ -319,20 +464,13 @@ public class MainActivity extends Activity {
         return monthCal(offset + 1).getTimeInMillis();
     }
 
-    private String monthLabel(int offset) {
-        Calendar c = monthCal(offset);
-        String m = new SimpleDateFormat("yyyy年M月", Locale.CHINA).format(c.getTime());
-        if (offset == 0) m = m + " · 本月";
-        return m;
-    }
-
     private String dayLabel(long ts) {
         Calendar now = Calendar.getInstance();
         Calendar then = Calendar.getInstance();
         then.setTimeInMillis(ts);
-        String base = new SimpleDateFormat("M月d日 EEE", Locale.CHINA).format(new Date(ts));
+        String base = new SimpleDateFormat("M 月 d 日 EEE", Locale.CHINA).format(new Date(ts));
         if (now.get(Calendar.YEAR) != then.get(Calendar.YEAR)) {
-            base = new SimpleDateFormat("yyyy年M月d日", Locale.CHINA).format(new Date(ts));
+            base = new SimpleDateFormat("yyyy 年 M 月 d 日", Locale.CHINA).format(new Date(ts));
         }
         if (now.get(Calendar.YEAR) == then.get(Calendar.YEAR)
                 && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)) {
@@ -351,74 +489,6 @@ public class MainActivity extends Activity {
 
     // ---------------- 月份切换条 ----------------
 
-    private View monthBar() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        Ui.pad(row, this, 16, 4, 16, 8);
-
-        TextView prev = Ui.tv(this, "‹", 22, Ui.SUB, false);
-        prev.setGravity(Gravity.CENTER);
-        prev.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
-        prev.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                monthOffset--;
-                renderTab();
-            }
-        });
-
-        TextView label = Ui.tv(this, monthLabel(monthOffset), 15, Ui.TEXT, true);
-        label.setGravity(Gravity.CENTER);
-        label.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        label.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                monthOffset = 0;
-                renderTab();
-            }
-        });
-
-        TextView next = Ui.tv(this, "›", 22, Ui.SUB, false);
-        next.setGravity(Gravity.CENTER);
-        next.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
-        next.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (monthOffset < 0) {
-                    monthOffset++;
-                    renderTab();
-                }
-            }
-        });
-
-        foldAllBtn = Ui.tv(this, listCollapsedAll ? "展开全部" : "收起全部", 11, Ui.ACC, false);
-        foldAllBtn.setGravity(Gravity.CENTER);
-        Ui.pad(foldAllBtn, this, 8, 6, 2, 6);
-        foldAllBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                listCollapsedAll = !listCollapsedAll;
-                if (listCollapsedAll) {
-                    for (Fold f : dayFolds) collapsedDays.add(f.key);
-                } else {
-                    collapsedDays.clear();
-                }
-                applyDayFolds();
-            }
-        });
-        TextView fold = foldAllBtn;
-
-        row.addView(prev);
-        row.addView(label);
-        row.addView(next);
-        // 账单页才需要「全部收起」；统计页顶部已经有自己的收起按钮
-        if (tabIndex == 0) row.addView(fold);
-        return row;
-    }
-
-    /** 记住滚动位置；重绘时若设置了 pendingScrollY 就还原回去 */
     private void attachScrollMemory(final ScrollView sv) {        sv.setOnScrollChangeListener(new View.OnScrollChangeListener() {
             @Override
             public void onScrollChange(View v, int x, int y, int oldX, int oldY) {
@@ -443,145 +513,6 @@ public class MainActivity extends Activity {
         renderTab();
     }
 
-    // ---------------- 账单页 ----------------
-
-    private View buildList() {
-        FrameLayout wrap = new FrameLayout(this);
-
-        ScrollView sv = new ScrollView(this);
-        sv.setFillViewport(true);
-        sv.setClipToPadding(false);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        Ui.pad(col, this, 16, 0, 16, 110);
-        col.addView(monthBar());
-        col.addView(listPeriodBar());
-        col.addView(summaryCard());
-
-        long from = monthFrom(monthOffset);
-        long to = monthTo(monthOffset);
-        List<Txn> list = db.listRange(from, to);
-
-        if (list.isEmpty()) {
-            LinearLayout empty = new LinearLayout(this);
-            empty.setOrientation(LinearLayout.VERTICAL);
-            empty.setGravity(Gravity.CENTER);
-            Ui.pad(empty, this, 0, 60, 0, 40);
-            TextView e1 = Ui.tv(this, "这个月还没有记录", 15, Ui.SUB, false);
-            e1.setGravity(Gravity.CENTER);
-            TextView e2 = Ui.tv(this, "右下角 + 手动记一笔，或在设置里打开自动记账", 12, Ui.HINT, false);
-            e2.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams e2lp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            e2lp.topMargin = dp(8);
-            empty.addView(e1);
-            empty.addView(e2, e2lp);
-            col.addView(empty);
-        } else {
-            buildGroups(col, list, listPeriod == 1);
-        }
-
-        sv.addView(col);
-        attachScrollMemory(sv);
-        wrap.addView(sv, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        TextView fab = Ui.tv(this, "+", 30, 0xFFFFFFFF, false);
-        fab.setGravity(Gravity.CENTER);
-        fab.setBackground(Ui.round(this, Ui.ACC, 28));
-        FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(dp(56), dp(56),
-                Gravity.BOTTOM | Gravity.END);
-        fp.setMargins(0, 0, dp(20), dp(24));
-        fab.setLayoutParams(fp);
-        fab.setElevation(dp(8));
-        fab.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showAddMenu();
-            }
-        });
-        wrap.addView(fab);
-        return wrap;
-    }
-
-    /** 右下角「+」：手动记账 / 截图识别 / 导入账单（Excel、CSV） */
-    private void showAddMenu() {
-        final AlertDialog[] holder = new AlertDialog[1];
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        Ui.pad(root, this, 18, 16, 18, 6);
-
-        root.addView(Ui.tv(this, "记一笔 / 导入", 18, Ui.TEXT, true));
-        TextView sub = Ui.tv(this, "选一种方式把账记下来", 11, Ui.HINT, false);
-        Ui.pad(sub, this, 0, 2, 0, 12);
-        root.addView(sub);
-
-        root.addView(menuRow("＋", "手动记一笔", "自己填金额、分类、商户、时间",
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        if (holder[0] != null) holder[0].dismiss();
-                        showTxnDialog(null);
-                    }
-                }, holder));
-        root.addView(menuRow("▤", "截图识别", "支付成功页 / 微信、支付宝账单列表截图，逐笔识别后勾选导入",
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        if (holder[0] != null) holder[0].dismiss();
-                        pickImage();
-                    }
-                }, holder));
-        root.addView(menuRow("↓", "导入账单", "微信 Excel、支付宝 CSV 账单文件",
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        if (holder[0] != null) holder[0].dismiss();
-                        doImport();
-                    }
-                }, holder));
-
-        AlertDialog.Builder b = new AlertDialog.Builder(this);
-        b.setView(root);
-        b.setNegativeButton("取消", null);
-        holder[0] = styledDialog(b);
-    }
-
-    /** 菜单里的一行：彩色图标 + 标题 + 说明 + 箭头 */
-    private View menuRow(String glyph, String title, String desc,
-                         final View.OnClickListener onClick, final AlertDialog[] holder) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        Ui.pad(row, this, 12, 12, 12, 12);
-        row.setBackground(Ui.round(this, Ui.CARD2, 14));
-        LinearLayout.LayoutParams lp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
-        row.setLayoutParams(lp);
-
-        TextView icon = Ui.tv(this, glyph, 16, Ui.ACC, true);
-        icon.setGravity(Gravity.CENTER);
-        icon.setBackground(Ui.round(this, 0x267C9CFF, 12));
-        icon.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(38)));
-        row.addView(icon);
-
-        LinearLayout mid = new LinearLayout(this);
-        mid.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        mlp.leftMargin = dp(12);
-        mid.setLayoutParams(mlp);
-        mid.addView(Ui.tv(this, title, 15, Ui.TEXT, true));
-        mid.addView(Ui.tv(this, desc, 11, Ui.HINT, false));
-        row.addView(mid);
-
-        row.addView(Ui.tv(this, "›", 18, Ui.HINT, false));
-        row.setOnClickListener(onClick);
-        return row;
-    }
-
-    /** 账单列表分组：按天或按周 */
     private void buildGroups(LinearLayout col, List<Txn> list, boolean weekly) {
         Map<String, String> keyToLabel = new LinkedHashMap<String, String>();
         Map<String, long[]> sums = new LinkedHashMap<String, long[]>();
@@ -598,7 +529,6 @@ public class MainActivity extends Activity {
         visibleDayKeys.clear();
         visibleDayKeys.addAll(keyToLabel.keySet());
 
-        dayFolds.clear();
         String lastKey = null;
         LinearLayout card = null;
         LinearLayout body = null;
@@ -609,7 +539,7 @@ public class MainActivity extends Activity {
                 if (card != null) col.addView(card);
                 card = new LinearLayout(this);
                 card.setOrientation(LinearLayout.VERTICAL);
-                card.setBackground(Ui.round(this, Ui.CARD, 16));
+                card.setBackground(Ui.round(this, Ui.CARD, 18));
                 LinearLayout.LayoutParams clp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
                 clp.bottomMargin = dp(12);
@@ -624,7 +554,6 @@ public class MainActivity extends Activity {
                 body.setOrientation(LinearLayout.VERTICAL);
                 body.setVisibility(folded ? View.GONE : View.VISIBLE);
                 fold.body = body;
-                dayFolds.add(fold);
 
                 header.setOnClickListener(new View.OnClickListener() {
                     @Override
@@ -635,7 +564,6 @@ public class MainActivity extends Activity {
                         if (visible) collapsedDays.add(fold.key);
                         else collapsedDays.remove(fold.key);
                         listCollapsedAll = false;
-                        if (foldAllBtn != null) foldAllBtn.setText("收起全部");
                     }
                 });
 
@@ -652,37 +580,6 @@ public class MainActivity extends Activity {
     }
 
     /** 账单页顶部：按天 / 按周 */
-    private View listPeriodBar() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        Ui.pad(bar, this, 16, 0, 16, 6);
-        String[] names = {"按天", "按周"};
-        for (int i = 0; i < 2; i++) {
-            final int idx = i;
-            boolean on = idx == listPeriod;
-            TextView chip = Ui.tv(this, names[i], 12, on ? Ui.TEXT : Ui.SUB, on);
-            chip.setGravity(Gravity.CENTER);
-            Ui.pad(chip, this, 12, 5, 12, 5);
-            chip.setBackground(on ? Ui.round(this, Ui.CARD2, 10) : null);
-            LinearLayout.LayoutParams lp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.rightMargin = dp(6);
-            chip.setLayoutParams(lp);
-            chip.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    listPeriod = idx;
-                    listCollapsedAll = false;
-                    collapsedDays.clear();
-                    renderKeepScroll();
-                }
-            });
-            bar.addView(chip);
-        }
-        return bar;
-    }
-
     private static String weekKey(long ts) {
         return "w" + dayKey(weekStartOf(ts));
     }
@@ -704,13 +601,15 @@ public class MainActivity extends Activity {
         TextView l = Ui.tv(this, (folded ? "▸ " : "▾ ") + label, 12, Ui.SUB, false);
         l.setTag(label);
         l.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        l.setSingleLine(true);
+        l.setEllipsize(android.text.TextUtils.TruncateAt.END);
 
         row.addView(l);
         if (sums[0] > 0) {
-            row.addView(Ui.tv(this, "-¥" + Ui.money(sums[0]), 12, Ui.EXP, false));
+            row.addView(Ui.tv(this, "支出 ¥" + Ui.money(sums[0]), 11, Ui.SUB, false));
         }
         if (sums[1] > 0) {
-            TextView sumInc = Ui.tv(this, "+¥" + Ui.money(sums[1]), 12, Ui.INC, false);
+            TextView sumInc = Ui.tv(this, "收入 ¥" + Ui.money(sums[1]), 11, Ui.INC, false);
             Ui.pad(sumInc, this, 8, 0, 0, 0);
             row.addView(sumInc);
         }
@@ -724,14 +623,6 @@ public class MainActivity extends Activity {
     }
 
     /** 一次性把所有分组的显隐刷成当前状态（不重建视图） */
-    private void applyDayFolds() {
-        for (Fold f : dayFolds) {
-            boolean folded = listCollapsedAll || collapsedDays.contains(f.key);
-            f.body.setVisibility(folded ? View.GONE : View.VISIBLE);
-            setGroupChev(f.chev, !folded);
-        }
-        if (foldAllBtn != null) foldAllBtn.setText(listCollapsedAll ? "展开全部" : "收起全部");
-    }
 
     private View txnRow(final Txn t) {
         LinearLayout row = new LinearLayout(this);
@@ -744,17 +635,39 @@ public class MainActivity extends Activity {
         left.setOrientation(LinearLayout.VERTICAL);
         left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        String merchant = t.merchant == null ? "" : t.merchant.trim();
+        String note = t.note == null ? "" : t.note.trim();
+        String catName = t.category == null || t.category.trim().isEmpty()
+                ? "其他" : t.category.trim();
+        // 分类胶囊永远在；右侧优先商户、其次备注，空则用展示占位，绝不合并/改写数据。
         String primary;
-        if (!t.merchant.isEmpty()) primary = t.merchant;
-        else if (!t.note.isEmpty()) primary = t.note;
-        else primary = t.category;
-        TextView p = Ui.tv(this, primary, 15, Ui.TEXT, false);
+        boolean placeholder = false;
+        if (!merchant.isEmpty()) primary = merchant;
+        else if (!note.isEmpty()) primary = note;
+        else {
+            primary = "未填写商户";
+            placeholder = true;
+        }
+        boolean hideTitle = primary.equals(catName);
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView cat = Ui.tv(this, catName, 11, Ui.ACC, false);
+        cat.setSingleLine(true);
+        Ui.pad(cat, this, 6, 2, 6, 2);
+        cat.setBackground(Ui.round(this, Ui.SELECTED, 8));
+        top.addView(cat);
+        TextView p = Ui.tv(this, primary, 15, placeholder ? Ui.SUB : Ui.TEXT, false);
         p.setSingleLine(true);
         p.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        plp.leftMargin = dp(8);
+        p.setLayoutParams(plp);
+        if (!hideTitle) top.addView(p);
 
         StringBuilder sb = new StringBuilder();
-        if (!t.note.isEmpty() && !primary.equals(t.note)) sb.append(t.note).append(" · ");
-        if (!primary.equals(t.category)) sb.append(t.category).append(" · ");
+        if (!note.isEmpty() && !primary.equals(note)) sb.append(note).append(" · ");
         sb.append(timeLabel(t.ts)).append(" · ").append(Txn.sourceName(t.source));
         TextView s = Ui.tv(this, sb.toString(), 11, Ui.HINT, false);
         s.setSingleLine(true);
@@ -763,424 +676,24 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams slp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         slp.topMargin = dp(3);
-        left.addView(p);
+        left.addView(top);
         left.addView(s, slp);
 
         String sign = t.kind == 0 ? "-" : "+";
-        TextView amt = Ui.tv(this, sign + "¥" + Ui.money(t.cents), 16, t.kind == 0 ? Ui.EXP : Ui.INC, true);
+        TextView amt = Ui.tv(this, sign + "¥" + Ui.money(t.cents), 16,
+                t.kind == 0 ? Ui.TEXT : Ui.INC, true);
+        amt.setSingleLine(true);
 
         row.addView(left);
         row.addView(amt);
         row.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showTxnDialog(t);
+                showEntry(t);
             }
         });
         return row;
     }
-
-    private View summaryCard() {
-        long from = monthFrom(monthOffset);
-        long to = monthTo(monthOffset);
-        long[] s = db.sums(from, to);
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(Ui.round(this, Ui.CARD, 18));
-        Ui.pad(card, this, 18, 16, 18, 16);
-        LinearLayout.LayoutParams clp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.bottomMargin = dp(14);
-        card.setLayoutParams(clp);
-
-        TextView label = Ui.tv(this, "本月支出", 12, Ui.SUB, false);
-        TextView amount = Ui.tv(this, "¥" + Ui.money(s[0]), 32, Ui.EXP, true);
-        LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        alp.topMargin = dp(6);
-
-        LinearLayout statRow = new LinearLayout(this);
-        statRow.setOrientation(LinearLayout.HORIZONTAL);
-        statRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams slp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = dp(10);
-        TextView inc = Ui.tv(this, "收入 ¥" + Ui.money(s[1]), 12, Ui.INC, false);
-        inc.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        long balance = s[1] - s[0];
-        TextView bal = Ui.tv(this, "结余 " + (balance < 0 ? "-¥" : "¥") + Ui.money(balance),
-                12, Ui.TEXT, false);
-        statRow.addView(inc);
-        statRow.addView(bal);
-        long budget = budgetCents();
-        long net = s[0] - s[1];              // 净支出 = 支出 − 收入
-        boolean over = budget > 0 && net > budget;
-        String budText;
-        int budColor;
-        if (budget <= 0) {
-            budText = "预算未设置";
-            budColor = Ui.HINT;
-        } else if (over) {
-            budText = "预算 ¥" + Ui.money(budget) + " · 您已超额 ¥" + Ui.money(net - budget);
-            budColor = Ui.EXP;
-        } else {
-            budText = "预算 ¥" + Ui.money(budget);
-            budColor = Ui.HINT;
-        }
-        TextView bud = Ui.tv(this, budText, 12, budColor, false);
-        LinearLayout.LayoutParams blp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = dp(6);
-
-        card.addView(label);
-        card.addView(amount, alp);
-        card.addView(statRow, slp);
-        card.addView(bud, blp);
-
-        if (budget > 0) {
-            LinearLayout track = new LinearLayout(this);
-            track.setOrientation(LinearLayout.HORIZONTAL);
-            track.setBackground(Ui.round(this, Ui.CARD2, 3));
-            LinearLayout.LayoutParams tlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
-            tlp.topMargin = dp(12);
-            float frac = Math.min(1f, Math.max(0f, (float) net / (float) budget));
-            if (frac > 0f) {
-                View fill = new View(this);
-                fill.setBackground(Ui.round(this, over ? Ui.EXP : Ui.ACC, 3));
-                fill.setLayoutParams(new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(0.001f, frac)));
-                track.addView(fill);
-            }
-            if (frac < 1f) {
-                View rest = new View(this);
-                rest.setLayoutParams(new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(0.001f, 1f - frac)));
-                track.addView(rest);
-            }
-            card.addView(track, tlp);
-        }
-        return card;
-    }
-
-    // ---------------- 统计页 ----------------
-
-    private View buildStats() {
-        ScrollView sv = new ScrollView(this);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        Ui.pad(col, this, 16, 0, 16, 40);
-
-        statFolds.clear();
-        // 周期切换：本月 / 本周 + 全部收起
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        Ui.pad(bar, this, 16, 6, 16, 6);
-        String[] names = {"本月", "本周"};
-        for (int i = 0; i < names.length; i++) {
-            final int idx = i;
-            boolean on = idx == statsPeriod;
-            TextView chip = Ui.tv(this, names[i], 13, on ? Ui.TEXT : Ui.SUB, on);
-            chip.setGravity(Gravity.CENTER);
-            Ui.pad(chip, this, 14, 7, 14, 7);
-            chip.setBackground(on ? Ui.round(this, Ui.CARD2, 12) : null);
-            LinearLayout.LayoutParams lp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.rightMargin = dp(6);
-            chip.setLayoutParams(lp);
-            chip.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    statsPeriod = idx;
-                    renderTab();
-                }
-            });
-            bar.addView(chip);
-        }
-        View spacer = new View(this);
-        spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
-        bar.addView(spacer);
-        statFoldAllBtn = Ui.tv(this, statsAllCollapsed() ? "展开全部" : "收起全部", 11, Ui.ACC, false);
-        statFoldAllBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                applyStatFolds(!statsAllCollapsed());
-            }
-        });
-        bar.addView(statFoldAllBtn);
-        col.addView(bar);
-
-        if (statsPeriod == 0) col.addView(monthBar());
-
-        long from;
-        long to;
-        String range = null;
-        if (statsPeriod == 0) {
-            from = monthFrom(monthOffset);
-            to = monthTo(monthOffset);
-        } else {
-            from = weekStartOf(System.currentTimeMillis());
-            to = from + 7L * 86400000L;
-            range = "本周 " + md(from) + " - " + md(to - 1);
-        }
-        long[] s = db.sums(from, to);
-        int n = db.count(from, to);
-
-        LinearLayout top = card();
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        Ui.pad(row, this, 16, 16, 16, 16);
-        row.addView(statBox("支出", s[0], Ui.EXP));
-        row.addView(statBox("收入", s[1], Ui.INC));
-        long net = s[1] - s[0];
-        row.addView(statBox("结余", net, Ui.TEXT));
-        top.addView(row);
-        TextView cnt = Ui.tv(this, range == null ? ("共 " + n + " 笔记录")
-                : (range + " · 共 " + n + " 笔"), 11, Ui.HINT, false);
-        Ui.pad(cnt, this, 16, 0, 16, 14);
-        top.addView(cnt);
-        col.addView(top);
-
-        List<Object[]> cats = db.categoryTotals(from, to, 0);
-        LinearLayout catsBody = statCardTo(col, "cats", "支出分类");
-        if (cats.isEmpty()) {
-            TextView e = Ui.tv(this, "这段时间还没有支出记录", 13, Ui.HINT, false);
-            Ui.pad(e, this, 16, 6, 16, 18);
-            catsBody.addView(e);
-        } else {
-            long max = 1;
-            for (Object[] o : cats) max = Math.max(max, ((Long) o[1]).longValue());
-            for (Object[] o : cats) {
-                catsBody.addView(catRow((String) o[0], ((Long) o[1]).longValue(), max, s[0]));
-            }
-            addBottomPad(catsBody);
-        }
-
-        if (statsPeriod == 0) {
-            LinearLayout wkBody = statCardTo(col, "trend", "每周支出分类");
-            buildWeeklyRows(wkBody, from, to);
-            addBottomPad(wkBody);
-        } else {
-            LinearLayout dyBody = statCardTo(col, "daily", "每日明细");
-            buildDailyRows(dyBody, from, to);
-            addBottomPad(dyBody);
-        }
-
-        List<Object[]> incomes = db.categoryTotals(from, to, 1);
-        if (!incomes.isEmpty()) {
-            LinearLayout incBody = statCardTo(col, "inc", "收入来源");
-            long imax = 1;
-            for (Object[] o : incomes) imax = Math.max(imax, ((Long) o[1]).longValue());
-            for (Object[] o : incomes) {
-                incBody.addView(catRow((String) o[0], ((Long) o[1]).longValue(), imax, s[1]));
-            }
-            addBottomPad(incBody);
-        }
-
-        sv.addView(col);
-        attachScrollMemory(sv);
-        return sv;
-    }
-
-    private boolean statsAllCollapsed() {
-        return collapsedStats.contains("cats") && collapsedStats.contains("trend")
-                && collapsedStats.contains("daily") && collapsedStats.contains("inc");
-    }
-
-    /** 可折叠卡片：返回内容容器，点标题行原地显隐（不重绘整个页面） */
-    private LinearLayout statCardTo(LinearLayout col, final String key, String title) {
-        LinearLayout card = card();
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        Ui.pad(head, this, 16, 12, 16, 4);
-        TextView t = Ui.tv(this, title, 12, Ui.SUB, false);
-        t.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final boolean folded = collapsedStats.contains(key);
-        final TextView chev = Ui.tv(this, folded ? "▸" : "▾", 12, Ui.HINT, false);
-        final LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setVisibility(folded ? View.GONE : View.VISIBLE);
-
-        head.addView(t);
-        head.addView(chev);
-        head.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                boolean visible = body.getVisibility() == View.VISIBLE;
-                body.setVisibility(visible ? View.GONE : View.VISIBLE);
-                chev.setText(visible ? "▸" : "▾");
-                if (visible) collapsedStats.add(key);
-                else collapsedStats.remove(key);
-                if (statFoldAllBtn != null) {
-                    statFoldAllBtn.setText(statsAllCollapsed() ? "展开全部" : "收起全部");
-                }
-            }
-        });
-
-        card.addView(head);
-        card.addView(body);
-        col.addView(card);
-
-        Fold fold = new Fold();
-        fold.key = key;
-        fold.body = body;
-        fold.chev = chev;
-        statFolds.add(fold);
-        return body;
-    }
-
-    /** 一次性把所有统计卡片显隐刷成目标状态（不重建视图） */
-    private void applyStatFolds(boolean collapse) {
-        for (Fold f : statFolds) {
-            f.body.setVisibility(collapse ? View.GONE : View.VISIBLE);
-            f.chev.setText(collapse ? "▸" : "▾");
-            if (collapse) collapsedStats.add(f.key);
-            else collapsedStats.remove(f.key);
-        }
-        if (statFoldAllBtn != null) {
-            statFoldAllBtn.setText(collapse ? "展开全部" : "收起全部");
-        }
-    }
-
-    private void addBottomPad(LinearLayout card) {
-        View pad = new View(this);
-        pad.setLayoutParams(Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT, dp(10)));
-        card.addView(pad);
-    }
-
-    /** 本月各周：点一行原地展开该周的支出分类 */
-    private void buildWeeklyRows(LinearLayout card, long from, long to) {
-        long ws = weekStartOf(from);
-        if (ws < from) ws = from;
-        int idx = 1;
-        boolean any = false;
-        for (; ws < to; ws += 7L * 86400000L, idx++) {
-            long we = Math.min(ws + 7L * 86400000L, to);
-            long[] w = db.sums(ws, we);
-            if (w[0] == 0 && w[1] == 0) continue;
-            final String key = "wk" + ws;
-            final boolean open = expandedWeeks.contains(key);
-            LinearLayout row = weekRow("第" + idx + "周", md(ws) + " - " + md(we - 1), w[0], w[1], open);
-            final LinearLayout body = new LinearLayout(this);
-            body.setOrientation(LinearLayout.VERTICAL);
-            buildWeekCategories(body, ws, we);
-            body.setVisibility(open ? View.VISIBLE : View.GONE);
-            final TextView chev = (TextView) row.getTag();
-            row.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    boolean visible = body.getVisibility() == View.VISIBLE;
-                    body.setVisibility(visible ? View.GONE : View.VISIBLE);
-                    setGroupChev(chev, !visible);
-                    if (visible) expandedWeeks.remove(key);
-                    else expandedWeeks.add(key);
-                }
-            });
-            card.addView(row);
-            card.addView(body);
-            any = true;
-        }
-        if (!any) {
-            TextView e = Ui.tv(this, "本月还没有可统计的记录", 13, Ui.HINT, false);
-            Ui.pad(e, this, 16, 6, 16, 18);
-            card.addView(e);
-        }
-    }
-
-    private LinearLayout weekRow(String label, String sub, long exp, long inc, boolean open) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        Ui.pad(row, this, 16, 9, 16, 9);
-
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
-        left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView lab = Ui.tv(this, (open ? "▾ " : "▸ ") + label, 13, Ui.TEXT, false);
-        lab.setTag(label);
-        left.addView(lab);
-        left.addView(Ui.tv(this, sub, 10, Ui.HINT, false));
-        row.setTag(lab);
-
-        row.addView(left);
-        if (exp > 0) {
-            row.addView(Ui.tv(this, "-¥" + Ui.money(exp), 13, Ui.EXP, false));
-        }
-        if (inc > 0) {
-            TextView incView = Ui.tv(this, "+¥" + Ui.money(inc), 13, Ui.INC, false);
-            Ui.pad(incView, this, 8, 0, 0, 0);
-            row.addView(incView);
-        }
-        if (exp <= 0 && inc <= 0) {
-            row.addView(Ui.tv(this, "—", 13, Ui.HINT, false));
-        }
-        return row;
-    }
-
-    /** 某一周的支出分类明细 */
-    private void buildWeekCategories(LinearLayout card, long ws, long we) {
-        List<Object[]> cats = db.categoryTotals(ws, we, 0);
-        if (cats.isEmpty()) {
-            TextView e = Ui.tv(this, "这一周没有支出", 11, Ui.HINT, false);
-            Ui.pad(e, this, 16, 2, 16, 12);
-            card.addView(e);
-            return;
-        }
-        long total = 0;
-        long max = 1;
-        for (Object[] o : cats) {
-            long v = ((Long) o[1]).longValue();
-            total += v;
-            max = Math.max(max, v);
-        }
-        for (Object[] o : cats) {
-            card.addView(catRow((String) o[0], ((Long) o[1]).longValue(), max, total));
-        }
-    }
-
-    /** 本周每一天 */
-    private void buildDailyRows(LinearLayout card, long from, long to) {
-        for (long d = from; d < to; d += 86400000L) {
-            long de = d + 86400000L;
-            long[] s = db.sums(d, de);
-            String label = md(d) + " " + new SimpleDateFormat("EEE", Locale.CHINA).format(new Date(d));
-            card.addView(periodRow(label, "", s[0], s[1]));
-        }
-    }
-
-    private View periodRow(String label, String sub, long exp, long inc) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        Ui.pad(row, this, 16, 8, 16, 8);
-
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
-        left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        left.addView(Ui.tv(this, label, 13, Ui.TEXT, false));
-        if (sub != null && !sub.isEmpty()) {
-            left.addView(Ui.tv(this, sub, 10, Ui.HINT, false));
-        }
-
-        row.addView(left);
-        if (exp > 0) {
-            row.addView(Ui.tv(this, "-¥" + Ui.money(exp), 13, Ui.EXP, false));
-        }
-        if (inc > 0) {
-            TextView incView = Ui.tv(this, "+¥" + Ui.money(inc), 13, Ui.INC, false);
-            Ui.pad(incView, this, 8, 0, 0, 0);
-            row.addView(incView);
-        }
-        if (exp <= 0 && inc <= 0) {
-            row.addView(Ui.tv(this, "—", 13, Ui.HINT, false));
-        }
-        return row;
-    }
-
-    // ---------------- 时间工具 ----------------
 
     private static long dayStart(long ts) {
         Calendar c = Calendar.getInstance();
@@ -1210,313 +723,6 @@ public class MainActivity extends Activity {
         return new SimpleDateFormat("M/d", Locale.CHINA).format(new Date(ts));
     }
 
-    private View statBox(String label, long cents, int color) {
-        LinearLayout v = new LinearLayout(this);
-        v.setOrientation(LinearLayout.VERTICAL);
-        v.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView l = Ui.tv(this, label, 11, Ui.SUB, false);
-        String text = (cents < 0 ? "-¥" : "¥") + Ui.money(cents);
-        TextView a = Ui.tv(this, text, 18, color, true);
-        LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        alp.topMargin = dp(5);
-        v.addView(l);
-        v.addView(a, alp);
-        return v;
-    }
-
-    private View catRow(String name, long cents, long max, long total) {
-        LinearLayout v = new LinearLayout(this);
-        v.setOrientation(LinearLayout.VERTICAL);
-        Ui.pad(v, this, 16, 9, 16, 0);
-
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        TextView l = Ui.tv(this, name, 13, Ui.TEXT, false);
-        l.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        int pct = total <= 0 ? 0 : (int) Math.round(cents * 100.0 / total);
-        TextView r = Ui.tv(this, "¥" + Ui.money(cents) + "   " + pct + "%", 12, Ui.SUB, false);
-        head.addView(l);
-        head.addView(r);
-        v.addView(head);
-
-        float frac = max <= 0 ? 0f : (float) cents / (float) max;
-        frac = Math.max(0.02f, Math.min(1f, frac));
-        LinearLayout track = new LinearLayout(this);
-        track.setOrientation(LinearLayout.HORIZONTAL);
-        track.setBackground(Ui.round(this, Ui.CARD2, 3));
-        LinearLayout.LayoutParams tlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
-        tlp.topMargin = dp(6);
-        View fill = new View(this);
-        fill.setBackground(Ui.round(this, Ui.ACC, 3));
-        fill.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, frac));
-        View rest = new View(this);
-        rest.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(0.001f, 1f - frac)));
-        track.addView(fill);
-        track.addView(rest);
-        v.addView(track, tlp);
-        return v;
-    }
-
-    // ---------------- 设置页 ----------------
-
-    private View buildSettings() {
-        ScrollView sv = new ScrollView(this);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        Ui.pad(col, this, 16, 4, 16, 40);
-
-        // ---- 自动记账 ----
-        LinearLayout auto = card();
-        auto.addView(sectionTitle("自动记账"));
-
-        boolean access = Notify.listenerEnabled(this);
-        TextView status = Ui.tv(this, access ? "已开启" : "未开启", 14,
-                access ? Ui.INC : Ui.EXP, true);
-        auto.addView(settingRow("通知读取权限", status, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                openListenerSettings();
-            }
-        }));
-        auto.addView(Ui.divider(this));
-        TextView hint = Ui.tv(this,
-                "开启后，微信支付 / 支付宝 / 银行 App 的支付通知会自动记为账目。通知只在本机解析，不上传。"
-                        + "注意：在系统里「强行停止」本应用会让监听失效，重新打开本应用即可恢复。",
-                11, Ui.HINT, false);
-        hint.setLineSpacing(dp(3), 1f);
-        Ui.pad(hint, this, 16, 10, 16, 12);
-        auto.addView(hint);
-
-        auto.addView(Ui.divider(this));
-        boolean a11y = accessibilityEnabled();
-        auto.addView(settingRow("无障碍读屏（抓商户名）",
-                Ui.tv(this, a11y ? "已开启" : "未开启", 14, a11y ? Ui.INC : Ui.EXP, true),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        openAccessibilitySettings();
-                    }
-                }));        TextView a11yHint = Ui.tv(this,
-                "开启后，微信 / 支付宝 / 淘宝 / 京东 / 拼多多 / 美团等 App 的「支付成功」页会被读一次，"
-                        + "抓金额和收款方，把通知里缺的商户补上。只在支付页面读取，内容不出本机。"
-                        + "不开也不影响通知自动记账——它是一个可选的增强项。",
-                11, Ui.HINT, false);
-        a11yHint.setLineSpacing(dp(3), 1f);
-        Ui.pad(a11yHint, this, 16, 10, 16, 12);
-        auto.addView(a11yHint);
-
-        // 无障碍是可选的：被关时要不要提醒，由用户决定
-        boolean alertOn = Notify.a11yAlertEnabled(this);
-        auto.addView(Ui.divider(this));
-        Switch a11yAlertSw = new Switch(this);
-        a11yAlertSw.setChecked(alertOn);
-        a11yAlertSw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
-                getSharedPreferences(PREF, MODE_PRIVATE).edit()
-                        .putBoolean(Notify.K_A11Y_ALERT, isChecked).apply();
-                if (!isChecked) Notify.cancelA11yOff(MainActivity.this);   // 关掉时顺手撤掉已挂着的提醒
-            }
-        });
-        auto.addView(settingRow("无障碍被关闭时提醒", a11yAlertSw, null));
-        TextView a11yAlertHint = Ui.tv(this,
-                "读屏被系统关掉时立刻发一条横幅通知，点它可直接去重新开启。"
-                        + "无障碍本身是可选的：不开也能正常用通知自动记账，不想被提醒就把这个开关关掉。",
-                11, Ui.HINT, false);
-        a11yAlertHint.setLineSpacing(dp(3), 1f);
-        Ui.pad(a11yAlertHint, this, 16, 10, 16, 12);
-        auto.addView(a11yAlertHint);
-
-        // 被系统/省电策略解绑过的，显示时间点，方便判断是谁关的
-        if (!a11y) {
-            long unboundAt = getSharedPreferences(PREF, MODE_PRIVATE).getLong("a11y_unbind_ts", 0);
-            if (unboundAt > 0) {
-                TextView last = Ui.tv(this, "上次发现被关闭：" + fullTime(unboundAt)
-                                + "（多由系统或省电策略解除，重新打开即可恢复"
-                                + (alertOn ? "；关闭时会立刻发通知提醒" : "") + "）",
-                        11, Ui.EXP, false);
-                Ui.pad(last, this, 16, 0, 16, 12);
-                auto.addView(last);
-            }
-        }
-
-        auto.addView(Ui.divider(this));
-        final boolean batteryOk = ignoringBatteryOptimizations();
-        auto.addView(settingRow("忽略电池优化",
-                Ui.tv(this, batteryOk ? "已允许" : "未允许", 14, batteryOk ? Ui.INC : Ui.HINT, true),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        requestIgnoreBattery();
-                    }
-                }));
-        TextView batHint = Ui.tv(this,
-                "允许后系统更不容易清掉后台。国产系统还建议在「自启动 / 受保护应用」里放行「小账」。",
-                11, Ui.HINT, false);
-        batHint.setLineSpacing(dp(3), 1f);
-        Ui.pad(batHint, this, 16, 10, 16, 12);
-        auto.addView(batHint);
-
-        auto.addView(Ui.divider(this));
-        auto.addView(settingRow("最近抓到的通知（" + db.countRaw() + " 条）",
-                Ui.tv(this, "查看 ›", 13, Ui.ACC, false), new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        showRawDialog();
-                    }
-                }));
-
-        auto.addView(Ui.divider(this));
-        Switch dedup = new Switch(this);
-        dedup.setChecked(getSharedPreferences(PREF, MODE_PRIVATE)
-                .getBoolean(LedgerService.K_DEDUP, true));
-        dedup.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
-                getSharedPreferences(PREF, MODE_PRIVATE).edit()
-                        .putBoolean(LedgerService.K_DEDUP, isChecked).apply();
-            }
-        });
-        auto.addView(settingRow("跨应用去重", dedup, null));
-        TextView dedupHint = Ui.tv(this,
-                "3 分钟内同金额只记一笔，避免微信和银行把同一笔消费各记一次",
-                11, Ui.HINT, false);
-        Ui.pad(dedupHint, this, 16, 0, 16, 12);
-        auto.addView(dedupHint);
-
-        auto.addView(Ui.divider(this));
-        Switch confirm = new Switch(this);
-        confirm.setChecked(Notify.confirmEnabled(this));
-        confirm.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
-                getSharedPreferences(PREF, MODE_PRIVATE).edit()
-                        .putBoolean(Notify.K_CONFIRM, isChecked).apply();
-            }
-        });
-        auto.addView(settingRow("记账后发通知提示", confirm, null));
-        TextView confirmHint = Ui.tv(this,
-                "自动识别到一笔支付后，在通知栏告诉你它被归到了哪个分类（静音，不打扰）",
-                11, Ui.HINT, false);
-        Ui.pad(confirmHint, this, 16, 0, 16, 12);
-        auto.addView(confirmHint);
-        col.addView(auto);
-
-        // ---- 外观 ----
-        LinearLayout look = card();
-        look.addView(sectionTitle("外观"));
-        Switch darkSw = new Switch(this);
-        darkSw.setChecked(Ui.isDark());
-        darkSw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
-                if (isChecked == Ui.isDark()) return;
-                getSharedPreferences(PREF, MODE_PRIVATE).edit()
-                        .putBoolean(K_DARK, isChecked).apply();
-                Ui.applyTheme(isChecked);
-                recreate();     // 整页重建一次，所有颜色才会跟上
-            }
-        });
-        look.addView(settingRow("夜间模式", darkSw, null));
-        TextView lookHint = Ui.tv(this,
-                "关掉就是日间模式（浅色背景、深色文字）。切换后界面会重建一次，账本数据不受影响。",
-                11, Ui.HINT, false);
-        Ui.pad(lookHint, this, 16, 0, 16, 12);
-        look.addView(lookHint);
-        col.addView(look);
-
-        // ---- 预算 ----
-        LinearLayout bud = card();
-        bud.addView(sectionTitle("预算"));
-        long budCents = budgetCents();
-        bud.addView(settingRow("月度预算",
-                Ui.tv(this, budCents <= 0 ? "未设置 ›" : "¥" + Ui.money(budCents) + " ›", 13,
-                        budCents <= 0 ? Ui.HINT : Ui.ACC, false),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        showBudgetDialog();
-                    }
-                }));
-        TextView budHint = Ui.tv(this, "当月净支出（支出 − 收入）超过预算时，会收到一条本地提醒", 11, Ui.HINT, false);
-        Ui.pad(budHint, this, 16, 0, 16, 12);
-        bud.addView(budHint);
-        col.addView(bud);
-
-        // ---- 数据 ----
-        LinearLayout data = card();
-        data.addView(sectionTitle("数据"));
-        data.addView(settingRow("本机共 " + db.countAll() + " 条记录", null, null));
-        data.addView(Ui.divider(this));
-        data.addView(settingRow("商户记忆（" + db.countMerchantRules() + " 个商户）",
-                Ui.tv(this, "清空", 13, Ui.HINT, false), new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        confirmClearMemory();
-                    }
-                }));
-        data.addView(Ui.divider(this));
-        data.addView(settingRow("导出 CSV（Excel 可直接打开）",
-                Ui.tv(this, "导出 ›", 13, Ui.ACC, false), new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        doExport();
-                    }
-                }));
-        data.addView(Ui.divider(this));
-        data.addView(settingRow("导入账单 / 截图识别",
-                Ui.tv(this, "在首页 ›", 13, Ui.HINT, false),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        switchTab(0);
-                        Toast.makeText(MainActivity.this, "点右下角「+」→ 导入账单或截图识别",
-                                Toast.LENGTH_LONG).show();
-                    }
-                }));
-        data.addView(Ui.divider(this));
-        data.addView(settingRow("按当前规则重新分类",
-                Ui.tv(this, "执行 ›", 13, Ui.ACC, false), new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        confirmReclassify();
-                    }
-                }));
-        data.addView(Ui.divider(this));
-        data.addView(settingRow("合并重复记录",
-                Ui.tv(this, "执行 ›", 13, Ui.ACC, false), new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        confirmMergeDup();
-                    }
-                }));
-        data.addView(Ui.divider(this));
-        data.addView(settingRow("清空全部数据", Ui.tv(this, "清空", 13, Ui.EXP, false),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        confirmClearAll();
-                    }
-                }));
-        col.addView(data);
-
-        TextView about = Ui.tv(this, "小账 v1.8.3 · 无网络权限 · 数据仅存本机", 11, Ui.HINT, false);
-        about.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        alp.topMargin = dp(20);
-        col.addView(about, alp);
-
-        sv.addView(col);
-        return sv;
-    }
-
-    /** 统一深色圆角对话框（系统默认灰底跟深色界面不搭） */
     private AlertDialog styledDialog(AlertDialog.Builder b) {
         AlertDialog d = b.create();
         if (d.getWindow() != null) {
@@ -1526,10 +732,10 @@ public class MainActivity extends Activity {
         return d;
     }
 
-    private LinearLayout card() {
+    LinearLayout card() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
-        l.setBackground(Ui.round(this, Ui.CARD, 16));
+        l.setBackground(Ui.round(this, Ui.CARD, 18));
         LinearLayout.LayoutParams lp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(12);
@@ -1537,16 +743,11 @@ public class MainActivity extends Activity {
         return l;
     }
 
-    private TextView sectionTitle(String s) {
-        TextView t = Ui.tv(this, s, 12, Ui.SUB, false);
-        Ui.pad(t, this, 16, 14, 16, 2);
-        return t;
-    }
-
     private View settingRow(String label, View right, View.OnClickListener click) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(48));
         Ui.pad(row, this, 16, 13, 16, 13);
         TextView l = Ui.tv(this, label, 14, Ui.TEXT, false);
         l.setLayoutParams(new LinearLayout.LayoutParams(0,
@@ -1613,75 +814,30 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showRawDialog() {
-        List<Object[]> rows = db.listRaw(60);
-        final StringBuilder sb = new StringBuilder();
-        if (rows.isEmpty()) {
-            sb.append("还没有抓到任何通知。\n\n开启通知读取权限后，用微信或支付宝付一次款试试。\n");
-        }
-        SimpleDateFormat f = new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA);
-        int matched = 0;
-        for (Object[] r : rows) {
-            long ts = ((Long) r[0]).longValue();
-            String pkg = (String) r[1];
-            String title = (String) r[2];
-            String body = (String) r[3];
-            int m = ((Integer) r[4]).intValue();
-            String reason = (String) r[5];
-            if (m == 1) matched++;
-            sb.append(m == 1 ? "✓ " : "× ").append(f.format(new Date(ts)))
-                    .append("  ").append(pkg).append('\n');
-            sb.append("   ").append(title.replace('\n', ' ')).append(" | ")
-                    .append(body.replace('\n', ' ')).append('\n');
-            if (!reason.isEmpty()) sb.append("   ↳ ").append(reason).append('\n');
-            sb.append('\n');
-        }
-        String header = "共 " + rows.size() + " 条，命中 " + matched + " 条\n\n";
-
-        TextView tv = Ui.tv(this, header + sb.toString(), 11, Ui.SUB, false);
-        tv.setTypeface(Typeface.MONOSPACE);
-        tv.setTextIsSelectable(true);
-        tv.setLineSpacing(dp(2), 1f);
-        Ui.pad(tv, this, 16, 12, 16, 12);
-        ScrollView sc = new ScrollView(this);
-        sc.addView(tv);
-
-        AlertDialog.Builder b = new AlertDialog.Builder(this);
-        b.setTitle("抓到的通知（用于校准规则）");
-        b.setView(sc);
-        b.setPositiveButton("复制全部", null);
-        b.setNegativeButton("关闭", null);
-        b.setNeutralButton("清空日志", null);
-        final AlertDialog d = styledDialog(b);
-        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                if (cm != null) {
-                    cm.setPrimaryClip(ClipData.newPlainText("小账抓取日志", sb.toString()));
-                    Toast.makeText(MainActivity.this, "已复制，可以直接发给我", Toast.LENGTH_SHORT).show();
-                }
-            }
-        });
-        d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                db.clearRaw();
-                d.dismiss();
-                renderTab();
-            }
-        });
-    }
-
     private void confirmClearAll() {
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle("清空全部数据")
                 .setMessage("账目和抓取日志都会被删除，且无法恢复。确定吗？")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("确定清空", new android.content.DialogInterface.OnClickListener() {
+                .setPositiveButton("继续", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        confirmClearAllFinal();
+                    }
+                });
+        styledDialog(b);
+    }
+
+    private void confirmClearAllFinal() {
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("最后确认")
+                .setMessage("真的清空全部账目和抓取日志吗？此操作无法撤销。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清空全部", new android.content.DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(android.content.DialogInterface dialog, int which) {
                         db.deleteAll();
+                        Notify.checkBudget(MainActivity.this, db);
                         renderTab();
                         Toast.makeText(MainActivity.this, "已清空", Toast.LENGTH_SHORT).show();
                     }
@@ -1705,6 +861,10 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         Ui.pad(box, this, 18, 14, 18, 4);
         box.addView(et);
+        TextView hint = Ui.tv(this,
+                "预算剩余 = 月预算 + 月结余；收入会抵扣预算，剩余为负才超限。", 11, Ui.HINT, false);
+        Ui.pad(hint, this, 0, 8, 0, 0);
+        box.addView(hint);
 
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle("月度预算");
@@ -1724,6 +884,7 @@ public class MainActivity extends Activity {
                 }
                 getSharedPreferences(PREF, MODE_PRIVATE).edit().putLong(K_BUDGET, c).apply();
                 d.dismiss();
+                Notify.checkBudget(MainActivity.this, db);
                 renderTab();
             }
         });
@@ -1783,8 +944,15 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "正在识别截图…", Toast.LENGTH_SHORT).show();
         try {
             InputStream is = getContentResolver().openInputStream(uri);
-            Bitmap bmp = BitmapFactory.decodeStream(is);
+            if (is == null) {
+                Toast.makeText(this, "图片读不出来，换一张试试", Toast.LENGTH_LONG).show();
+                return;
+            }
+            final byte[] rawBytes = Csv.readAll(is);
             if (is != null) is.close();
+            final String imageDigest = sha256Hex(rawBytes);
+            final long captureDay = captureDayFrom(uri, rawBytes);
+            Bitmap bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length);
             if (bmp == null) {
                 Toast.makeText(this, "图片读不出来，换一张试试", Toast.LENGTH_LONG).show();
                 return;
@@ -1796,6 +964,8 @@ public class MainActivity extends Activity {
                         Math.round(bmp.getWidth() * s), Math.round(bmp.getHeight() * s), true);
             }
             final Bitmap img = bmp;
+            final String digest = imageDigest;
+            final long capDay = captureDay;
             com.google.mlkit.vision.text.TextRecognizer rec =
                     com.google.mlkit.vision.text.TextRecognition.getClient(
                             new com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions.Builder().build());
@@ -1803,7 +973,7 @@ public class MainActivity extends Activity {
                     .addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<com.google.mlkit.vision.text.Text>() {
                         @Override
                         public void onSuccess(com.google.mlkit.vision.text.Text text) {
-                            onOcrDone(text, img);
+                            onOcrDone(text, img, digest, capDay);
                         }
                     })
                     .addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
@@ -1816,6 +986,71 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             Toast.makeText(this, "识别失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private static String sha256Hex(byte[] data) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] out = md.digest(data);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : out) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static long startOfDayMs(long ms) {
+        if (ms <= 0) return 0;
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(ms);
+        c.set(Calendar.HOUR_OF_DAY, 0);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        return c.getTimeInMillis();
+    }
+
+    /**
+     * 只从图片自身带的时间元数据取"截图/拍摄日期"：EXIF DateTimeOriginal/Digitized，
+     * 或 MediaStore DATE_TAKEN。不读文件修改时间，避免复制/下载/编辑图片导致日期漂移。
+     */
+    private long captureDayFrom(Uri uri, byte[] bytes) {
+        long ms = 0;
+        try {
+            ExifInterface exif = new ExifInterface(new ByteArrayInputStream(bytes));
+            String s = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
+            if (s == null || s.trim().isEmpty()) {
+                s = exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED);
+            }
+            if (s != null && !s.trim().isEmpty()) {
+                for (String pattern : new String[]{"yyyy:MM:dd HH:mm:ss", "yyyy-MM-dd HH:mm:ss"}) {
+                    try {
+                        SimpleDateFormat f = new SimpleDateFormat(pattern, Locale.US);
+                        f.setLenient(false);
+                        Date d = f.parse(s.trim());
+                        if (d != null) {
+                            ms = d.getTime();
+                            break;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (ms <= 0) {
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(uri,
+                        new String[]{MediaStore.Images.Media.DATE_TAKEN}, null, null, null);
+                if (c != null && c.moveToFirst() && !c.isNull(0)) ms = c.getLong(0);
+            } catch (Throwable ignored) {
+            } finally {
+                if (c != null) c.close();
+            }
+        }
+        return startOfDayMs(ms);
     }
 
     private static String briefText(String s) {
@@ -1857,20 +1092,25 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void onOcrDone(com.google.mlkit.vision.text.Text ot, final Bitmap img) {
+    private void onOcrDone(com.google.mlkit.vision.text.Text ot, final Bitmap img,
+                           final String imageDigest, final long captureDay) {
         String text = ot.getText();
         java.util.List<OcrParser.Line> lines = ocrLines(ot);
         // 账单列表截图（一图多笔）：按每行坐标聚成视觉行再配对，绝不把「支出/收入」汇总当交易
-        final OcrParser.Bill bill = OcrParser.parseBill(lines);
+        final OcrParser.Bill bill = OcrParser.parseBill(lines, captureDay);
         if (bill.billLike && !bill.items.isEmpty()) {
-            // 金额二次复核：右侧金额列放大再认一遍，两次不一致的行会标出来（3/5 容易认错）
-            recheckAmountsAsync(img, bill, new Runnable() {
-                @Override
-                public void run() {
-                    for (OcrParser.Hit h : bill.items) fixOcrMerchant(h);
-                    showBillPreview(bill);
-                }
-            });
+            if (bill.needsBaseDate && captureDay <= 0) {
+                promptBaseDate("选择截图日期（今天/昨天/只有时分会按它换算）",
+                        System.currentTimeMillis(), new DateChosen() {
+                            @Override
+                            public void onDateChosen(long dayStart) {
+                                OcrParser.Bill reselected = OcrParser.parseBill(lines, dayStart);
+                                finishBill(reselected, img, dayStart, imageDigest);
+                            }
+                        });
+                return;
+            }
+            finishBill(bill, img, captureDay, imageDigest);
             return;
         }
         OcrParser.Hit h = OcrParser.parse(text, lines);
@@ -1885,17 +1125,60 @@ public class MainActivity extends Activity {
         }
         fixOcrMerchant(h);
         Txn pre = new Txn();
-        pre.ts = h.ts > 0 ? h.ts : System.currentTimeMillis();
+        pre.ts = h.ts;
         pre.cents = h.cents;
         pre.kind = h.kind;
         pre.merchant = h.merchant;
         pre.category = db.resolveCategory(h.merchant, h.category);
         pre.note = "截图识别";
+        pre.ocrImage = imageDigest;
+        pre.ocrRow = 0;
+        pre.tradeNo = h.tradeNo;
         String title = "截图识别结果";
         if (h.correctedFrom != null && !h.correctedFrom.isEmpty()) title += "（商户已按账本纠正）";
         if (h.uncertain) title += "（金额请核对）";
         if (h.kindUncertain) title += "（收支方向请核对）";
+        if (h.ts <= 0) title += "（时间未识别，请设置）";
         showTxnDialog(pre, title, true);
+    }
+
+    private void finishBill(final OcrParser.Bill bill, final Bitmap img,
+                            final long baseDay, final String imageDigest) {
+        bill.imageDigest = imageDigest;
+        bill.baseDate = baseDay;
+        // 金额二次复核：右侧金额列放大再认一遍，两次不一致的行会标出来（3/5 容易认错）
+        recheckAmountsAsync(img, bill, new Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < bill.items.size(); i++) {
+                    OcrParser.Hit h = bill.items.get(i);
+                    fixOcrMerchant(h);
+                    h.imageDigest = imageDigest;
+                    h.ocrRow = i;
+                }
+                showBillPreview(bill);
+            }
+        });
+    }
+
+    private interface DateChosen {
+        void onDateChosen(long dayStart);
+    }
+
+    private void promptBaseDate(String title, long defaultMs, final DateChosen chosen) {
+        final Calendar c = Calendar.getInstance();
+        if (defaultMs > 0) c.setTimeInMillis(defaultMs);
+        DatePickerDialog dp = new DatePickerDialog(this, new DatePickerDialog.OnDateSetListener() {
+            @Override
+            public void onDateSet(DatePicker view, int y, int m, int d) {
+                Calendar day = Calendar.getInstance();
+                day.set(y, m, d, 0, 0, 0);
+                day.set(Calendar.MILLISECOND, 0);
+                chosen.onDateChosen(day.getTimeInMillis());
+            }
+        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH));
+        dp.setTitle(title);
+        dp.show();
     }
 
     /**
@@ -1949,8 +1232,6 @@ public class MainActivity extends Activity {
             done.run();
         }
     }
-
-
 
     /** 账单列表截图识别结果：逐笔列出、可勾选、可逐笔修改，确认后一笔一笔入账 */
     private void showBillPreview(final OcrParser.Bill bill) {
@@ -2059,34 +1340,53 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, "至少勾选一笔", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                d.dismiss();
+                int missingTime = 0;
+                for (OcrParser.Hit h : chosen) if (h.ts <= 0) missingTime++;
+                if (missingTime > 0) {
+                    Toast.makeText(MainActivity.this,
+                            "有 " + missingTime + " 笔时间未识别，请先点开对应行设置日期和时间",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                final java.util.List<Txn> existing = db.listAll();
+                final java.util.Set<Long> used = new java.util.HashSet<Long>();
                 int dups = 0;
                 for (OcrParser.Hit h : chosen) {
-                    long ts = h.ts > 0 ? h.ts : System.currentTimeMillis();
-                    if (db.findNearbyTxn(h.cents, h.kind, ts - 180000L, ts + 180000L) != null) dups++;
+                    OcrMatcher.Match m = OcrMatcher.find(txnFromHit(h), existing, used);
+                    if (m != null) {
+                        used.add(m.existing.id);
+                        dups++;
+                    }
                 }
                 if (dups > 0) {
                     final java.util.List<OcrParser.Hit> sel = chosen;
                     final int dcount = dups;
                     new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("发现 " + dcount + " 条疑似重复")
-                            .setMessage("勾选的交易里有 " + dcount + " 笔和账本已有记录同金额、时间相差不到 3 分钟。")
+                            .setTitle("发现 " + dcount + " 条重复/疑似重复")
+                            .setMessage("勾选的交易里有 " + dcount + " 笔命中已有记录（同图、交易号、确认时间+金额+商户，"
+                                    + "或 ±3 分钟内同额同向）。\n\n“跳过重复”只导入没有命中的行；"
+                                    + "“全部记入”会按当前勾选全部新增。")
                             .setPositiveButton("跳过重复", new android.content.DialogInterface.OnClickListener() {
                                 @Override
                                 public void onClick(android.content.DialogInterface x, int w) {
-                                    importBillRows(sel, false);
+                                    x.dismiss();
+                                    d.dismiss();
+                                    showBillImportResult(importBillRows(sel, false), bill);
                                 }
                             })
                             .setNeutralButton("全部记入", new android.content.DialogInterface.OnClickListener() {
                                 @Override
                                 public void onClick(android.content.DialogInterface x, int w) {
-                                    importBillRows(sel, true);
+                                    x.dismiss();
+                                    d.dismiss();
+                                    showBillImportResult(importBillRows(sel, true), bill);
                                 }
                             })
                             .setNegativeButton("取消", null)
                             .show();
                 } else {
-                    importBillRows(chosen, false);
+                    d.dismiss();
+                    showBillImportResult(importBillRows(chosen, false), bill);
                 }
             }
         });
@@ -2098,13 +1398,28 @@ public class MainActivity extends Activity {
      */
     private static String billTip(OcrParser.Bill bill, java.util.List<OcrParser.Hit> items) {
         boolean anyUncertain = false, anyKind = false, anyFixed = false, anyAlt = false;
+        boolean anyRelative = false;
+        int missingTimes = 0;
         for (OcrParser.Hit h : items) {
             if (h.altCents > 0) anyAlt = true;
             if (h.uncertain) anyUncertain = true;
             if (h.kindUncertain) anyKind = true;
             if (h.correctedFrom != null && !h.correctedFrom.isEmpty()) anyFixed = true;
+            if ("relative".equals(h.dateSource) || "group".equals(h.dateSource)
+                    || "base".equals(h.dateSource)) anyRelative = true;
+            if (h.ts <= 0) missingTimes++;
         }
-        StringBuilder sb = new StringBuilder("勾选要导入的；点某一行可改商户 / 金额 / 分类，每笔单独入账");
+        StringBuilder sb = new StringBuilder("勾选要导入的；点某一行可改商户 / 金额 / 时间 / 分类，每笔单独入账");
+        if (bill != null && bill.baseDate > 0 && anyRelative) {
+            String day = new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+                    .format(new Date(bill.baseDate));
+            sb.append("\n相对日期按整图日期 ").append(day)
+                    .append(" 换算；显式年月日/行内日期优先");
+        }
+        if (missingTimes > 0) {
+            sb.append("\n⚠ 有 ").append(missingTimes)
+                    .append(" 笔时间未识别，必须点开设置后才能导入");
+        }
         if (anyAlt) sb.append("\n⚠ 有行的金额「放大复核」与第一次不一致，已标出两次金额，请点开核对");
         else if (anyUncertain) sb.append("\n⚠ 带「金额置信度低」的行请重点核对（3/5 这类数字最容易认错）");
         if (anyKind) sb.append("\n⚠ 有行的金额符号和页面状态冲突，收支方向请点开核对");
@@ -2158,6 +1473,49 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         alp.topMargin = dp(8);
         root.addView(amount, alp);
+
+        // 日期时间：识别不到必须明确显示；确认后的时间用于预览、查重和保存。
+        final long[] changedTs = {h.ts};
+        final Calendar timeCal = Calendar.getInstance();
+        if (h.ts > 0) timeCal.setTimeInMillis(h.ts);
+        final TextView time = Ui.tv(this,
+                h.ts > 0 ? "时间  " + fullTime(h.ts) : "时间  未识别，请点击设置",
+                13, Ui.SUB, false);
+        time.setBackground(Ui.round(this, Ui.CARD2, 12));
+        Ui.pad(time, this, 14, 9, 14, 9);
+        LinearLayout.LayoutParams tlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(8);
+        time.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                DatePickerDialog dp = new DatePickerDialog(MainActivity.this,
+                        new DatePickerDialog.OnDateSetListener() {
+                            @Override
+                            public void onDateSet(DatePicker view, int y, int m, int d) {
+                                timeCal.set(Calendar.YEAR, y);
+                                timeCal.set(Calendar.MONTH, m);
+                                timeCal.set(Calendar.DAY_OF_MONTH, d);
+                                new TimePickerDialog(MainActivity.this,
+                                        new TimePickerDialog.OnTimeSetListener() {
+                                            @Override
+                                            public void onTimeSet(TimePicker view, int hh, int mi) {
+                                                timeCal.set(Calendar.HOUR_OF_DAY, hh);
+                                                timeCal.set(Calendar.MINUTE, mi);
+                                                timeCal.set(Calendar.SECOND, 0);
+                                                timeCal.set(Calendar.MILLISECOND, 0);
+                                                changedTs[0] = timeCal.getTimeInMillis();
+                                                time.setText("时间  " + fullTime(changedTs[0]));
+                                            }
+                                        }, timeCal.get(Calendar.HOUR_OF_DAY),
+                                        timeCal.get(Calendar.MINUTE), true).show();
+                            }
+                        }, timeCal.get(Calendar.YEAR), timeCal.get(Calendar.MONTH),
+                        timeCal.get(Calendar.DAY_OF_MONTH));
+                dp.show();
+            }
+        });
+        root.addView(time, tlp);
 
         // 类型
         final TextView[] kindBtn = new TextView[2];
@@ -2240,6 +1598,8 @@ public class MainActivity extends Activity {
                 h.merchant = newMerchant;
                 h.cents = cents;
                 h.kind = kind[0];
+                h.ts = changedTs[0];
+                if (h.ts > 0) h.dateSource = "manual";
                 // 分类以用户在这张弹窗里选中的为准（改了商户也不会偷偷覆盖你的选择）
                 h.category = db.resolveCategory(newMerchant, category[0]);
                 // 用户确认过的商户/分类记进记忆表：下次识别直接套用
@@ -2249,39 +1609,127 @@ public class MainActivity extends Activity {
             }
         });
     }
-    /** 逐笔入账（来自账单截图）；forceAll=true 表示重复的也照样记 */
-    private void importBillRows(java.util.List<OcrParser.Hit> rows, boolean forceAll) {
-        int added = 0;
-        int skipped = 0;
-        java.util.Set<Long> batch = new java.util.HashSet<Long>();
+    private static final class BillImportResult {
+        int added;
+        int skipped;
+        int failed;
+        final java.util.List<OcrParser.Hit> addedRows = new java.util.ArrayList<OcrParser.Hit>();
+        final java.util.List<OcrParser.Hit> failedRows = new java.util.ArrayList<OcrParser.Hit>();
+    }
+
+    private Txn txnFromHit(OcrParser.Hit h) {
+        Txn t = new Txn();
+        t.ts = h.ts;
+        t.cents = h.cents;
+        t.kind = h.kind;
+        t.merchant = h.merchant;
+        t.category = db.resolveCategory(h.merchant, h.category);
+        t.note = "截图识别";
+        t.source = 2;
+        t.raw = OcrMatcher.rawFor("ocr:bill", h.imageDigest, h.ocrRow);
+        t.tradeNo = h.tradeNo == null ? "" : h.tradeNo;
+        return t;
+    }
+
+    private void showBillImportResult(final BillImportResult res, final OcrParser.Bill source) {
+        sounds.batch(res.added,res.failed);
+        String msg = "成功 " + res.added + " 笔，跳过重复 " + res.skipped + " 笔，写入失败 " + res.failed + " 笔";
+        StringBuilder ok = new StringBuilder();
+        for (OcrParser.Hit h : res.addedRows) {
+            if (ok.length() > 0) ok.append('\n');
+            ok.append(importedLine(h));
+        }
+        if (res.failed > 0) {
+            StringBuilder detail = new StringBuilder();
+            for (int i = 0; i < Math.min(3, res.failedRows.size()); i++) {
+                OcrParser.Hit h = res.failedRows.get(i);
+                if (detail.length() > 0) detail.append('\n');
+                detail.append("第 ").append(h.ocrRow >= 0 ? h.ocrRow + 1 : i + 1).append(" 笔  ")
+                        .append(h.merchant == null ? "" : h.merchant)
+                        .append("  ").append(h.kind == 1 ? "+¥" : "-¥").append(Ui.money(h.cents));
+            }
+            if (res.failedRows.size() > 3) detail.append("\n另有 ").append(res.failedRows.size() - 3).append(" 笔");
+            AlertDialog.Builder b = new AlertDialog.Builder(this);
+            b.setTitle("导入完成（有失败）");
+            b.setMessage((ok.length() > 0 ? ok + "\n\n" : "") + msg
+                    + "\n\n失败项：\n" + detail + "\n\n可以只重试失败项；成功项不会重复写入。");
+            b.setPositiveButton("重试失败", new android.content.DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(android.content.DialogInterface dialog, int which) {
+                    OcrParser.Bill retry = new OcrParser.Bill();
+                    retry.billLike = true;
+                    retry.imageDigest = source.imageDigest;
+                    retry.baseDate = source.baseDate;
+                    retry.items.addAll(res.failedRows);
+                    showBillPreview(retry);
+                }
+            });
+            b.setNegativeButton("关闭", null);
+            styledDialog(b);
+        } else if (res.added > 0) {
+            showImportSuccessDialog(ok.toString(),
+                    res.skipped > 0 ? "跳过重复 " + res.skipped + " 笔" : "");
+        } else {
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String importedLine(Txn t) {
+        String who = t.merchant == null || t.merchant.trim().isEmpty()
+                ? "未填写商户" : t.merchant.trim();
+        return "已成功导入 " + who + " " + (t.kind == 1 ? "+¥" : "-¥") + Ui.money(t.cents);
+    }
+
+    private String importedLine(OcrParser.Hit h) {
+        String who = h.merchant == null || h.merchant.trim().isEmpty()
+                ? "未填写商户" : h.merchant.trim();
+        return "已成功导入 " + who + " " + (h.kind == 1 ? "+¥" : "-¥") + Ui.money(h.cents);
+    }
+
+    private void showImportSuccessDialog(String lines, String footer) {
+        StringBuilder msg = new StringBuilder(lines == null ? "" : lines);
+        if (footer != null && !footer.isEmpty()) {
+            if (msg.length() > 0) msg.append("\n\n");
+            msg.append(footer);
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("导入成功");
+        b.setMessage(msg.toString());
+        b.setPositiveButton("知道了", null);
+        styledDialog(b);
+    }
+
+    /** 逐笔入账（来自账单截图）；forceAll=true 表示重复的也照样记。 */
+    private BillImportResult importBillRows(java.util.List<OcrParser.Hit> rows, boolean forceAll) {
+        BillImportResult result = new BillImportResult();
+        java.util.List<Txn> existing = db.listAll();
+        java.util.Set<Long> used = new java.util.HashSet<Long>();
         for (OcrParser.Hit h : rows) {
-            long ts = h.ts > 0 ? h.ts : System.currentTimeMillis();
+            if (h.ts <= 0) {
+                result.failed++;
+                result.failedRows.add(h);
+                continue;
+            }
             if (!forceAll) {
-                Txn near = db.findNearbyTxn(h.cents, h.kind, ts - 180000L, ts + 180000L);
-                if (near != null && !batch.contains(near.id)) {
-                    skipped++;
+                OcrMatcher.Match m = OcrMatcher.find(txnFromHit(h), existing, used);
+                if (m != null) {
+                    used.add(m.existing.id);
+                    result.skipped++;
                     continue;
                 }
             }
-            Txn t = new Txn();
-            t.ts = ts;
-            t.cents = h.cents;
-            t.kind = h.kind;
-            t.merchant = h.merchant;
-            t.category = db.resolveCategory(h.merchant, h.category);
-            t.note = "截图识别";
-            t.source = 2;
-            t.raw = "ocr:bill";
-            long id = db.insertForced(t);
-            if (id > 0) {
-                batch.add(id);
-                added++;
+            Db.InsertResult r = db.insertForcedDetailed(txnFromHit(h));
+            if (r.status == Db.INSERT_OK) {
+                result.added++;
+                result.addedRows.add(h);
+            } else {
+                result.failed++;
+                result.failedRows.add(h);
             }
         }
-        Notify.checkBudget(MainActivity.this, db);
+        if (result.added > 0) Notify.checkBudget(MainActivity.this, db);
         renderTab();
-        Toast.makeText(this, "已导入 " + added + " 笔" + (skipped > 0 ? "，跳过重复 " + skipped + " 笔" : ""),
-                Toast.LENGTH_LONG).show();
+        return result;
     }
 
     private void exportTo(Uri uri) {
@@ -2332,34 +1780,57 @@ public class MainActivity extends Activity {
                                     Toast.LENGTH_LONG).show();
                             return;
                         }
-                        int dups = plan == null ? 0 : plan.duplicates;
-                        if (dups > 0) {
-                            new AlertDialog.Builder(MainActivity.this)
-                                    .setTitle("发现 " + dups + " 条重复")
-                                    .setMessage("这份账单里有 " + dups + " 条与账本已有记录相同（同时间、同金额、同方向），"
-                                            + "或与账单里前面的行完全相同。\n\n"
-                                            + "跳过重复：只导入新的；\n全部记入：重复的也照样各记一条。")
-                                    .setPositiveButton("跳过重复（推荐）", new android.content.DialogInterface.OnClickListener() {
-                                        @Override
-                                        public void onClick(android.content.DialogInterface d, int w) {
-                                            runImportPlan(parsed, plan);
-                                        }
-                                    })
-                                    .setNeutralButton("全部记入", new android.content.DialogInterface.OnClickListener() {
-                                        @Override
-                                        public void onClick(android.content.DialogInterface d, int w) {
-                                            runImport(parsed, true);
-                                        }
-                                    })
-                                    .setNegativeButton("取消", null)
-                                    .show();
-                        } else {
-                            runImportPlan(parsed, plan);
-                        }
+                        showImportPreview(parsed, plan);
                     }
                 });
             }
         }).start();
+    }
+
+    /** 导入前统一预览：新增、疑似重复、补全与跳过，然后确认。 */
+    private void showImportPreview(final Csv.Parsed parsed, final ImportPlanner.Plan plan) {
+        if (parsed == null || plan == null) return;
+        int dups = plan.duplicates;
+        StringBuilder sb = new StringBuilder();
+        sb.append("文件格式：").append(parsed.format).append('\n');
+        sb.append("有效记录：").append(parsed.items.size()).append(" 笔\n");
+        sb.append("新增：").append(plan.added).append(" 条\n");
+        sb.append("疑似重复：").append(dups).append(" 条\n");
+        if (plan.enriched > 0) sb.append("补全已有记录：").append(plan.enriched).append(" 条\n");
+        if (parsed.skippedRows > 0) sb.append("跳过行：").append(parsed.skippedRows).append(" 行\n");
+        sb.append('\n');
+        if (dups > 0) {
+            sb.append("疑似重复是时间、金额、方向相同或文件内完全相同的行。\n")
+                    .append("可以只导入新增，也可以把重复项也各记一条。");
+        } else if (parsed.items.isEmpty()) {
+            sb.append("文件里没有可导入的有效记录。");
+        } else {
+            sb.append("确认后写入账本，下一步会显示导入结果。");
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("导入预览");
+        b.setMessage(sb.toString());
+        if (parsed.items.isEmpty()) {
+            b.setPositiveButton("知道了", null);
+        } else {
+            b.setNegativeButton("取消", null);
+            b.setPositiveButton(dups > 0 ? "跳过重复并导入" : "确认导入",
+                    new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            runImportPlan(parsed, plan);
+                        }
+                    });
+            if (dups > 0) {
+                b.setNeutralButton("全部记入", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        runImport(parsed, true);
+                    }
+                });
+            }
+        }
+        styledDialog(b);
     }
 
     /** 用户确认「全部记入」：重新按强制模式生成计划，不做任何去重。 */
@@ -2386,7 +1857,9 @@ public class MainActivity extends Activity {
     private void applyImportPlan(final Csv.Parsed p, final ImportPlanner.Plan plan) {
         int added = 0;
         int dup = plan == null ? 0 : plan.duplicates;
-        int enriched = plan == null ? 0 : plan.enriched;
+        int enriched = 0;
+        int failed = 0;
+        final java.util.List<String> failedRows = new java.util.ArrayList<String>();
         if (plan != null) {
             for (ImportPlanner.Op op : plan.ops) {
                 Txn t = op.row;
@@ -2394,28 +1867,71 @@ public class MainActivity extends Activity {
                 if (op.action == ImportPlanner.ADD) {
                     // 前缀必须保持 "csv|"——旧版本写入的指纹就是这个格式，
                     // 换了前缀会让老用户重导入时全部被当成新记录。
-                    long id = plan.forceAll ? db.insertForced(t) : db.insert(t, importFingerprint(t));
-                    if (id > 0) {
+                    Db.InsertResult r = plan.forceAll
+                            ? db.insertForcedDetailed(t)
+                            : db.insertDetailed(t, importFingerprint(t));
+                    if (r.status == Db.INSERT_OK) {
                         added++;
-                    } else {
+                    } else if (r.status == Db.INSERT_DUPLICATE) {
                         dup++;
+                    } else {
+                        failed++;
+                        failedRows.add("第 " + op.rowNo + " 行 " + rowBrief(t));
                     }
                 } else if (op.action == ImportPlanner.ENRICH) {
-                    db.enrichImport(op.targetId, t.merchant, t.category, t.note, t.srcCat);
+                    int rows = db.enrichImport(op.targetId, t.merchant, t.category, t.note, t.srcCat);
+                    if (rows > 0) {
+                        enriched++;
+                    } else if (!db.existsTxn(op.targetId)) {
+                        failed++;
+                        failedRows.add("第 " + op.rowNo + " 行 " + rowBrief(t));
+                    }
                 }
             }
         }
+        // 批次结束后只检查一次预算；逐笔检查会在一次导入里重复触发。
+        if (added > 0 || enriched > 0) Notify.checkBudget(this, db);
         String extra = "";
         if (p.skippedRows > 0) extra = "，跳过 " + p.skippedRows + " 行（退款/关闭/无金额）";
-        final String msg = "导入完成（" + p.format + "）：新增 " + added + " 条，重复跳过 " + dup + " 条"
+        final String msg = "导入完成（" + p.format + "）：新增 " + added + " 条，重复跳过 " + dup + " 条，写入失败 "
+                + failed + " 条"
                 + (enriched > 0 ? "，补全 " + enriched + " 条" : "") + extra;
+        final String failText;
+        if (failed > 0) {
+            StringBuilder fb = new StringBuilder();
+            for (int i = 0; i < Math.min(3, failedRows.size()); i++) {
+                if (fb.length() > 0) fb.append('\n');
+                fb.append(failedRows.get(i));
+            }
+            if (failedRows.size() > 3) fb.append("\n另有 ").append(failedRows.size() - 3).append(" 行");
+            failText = fb.toString();
+        } else {
+            failText = "";
+        }
+        final int failedFinal = failed;
+        final int writtenFinal = added + enriched;
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                sounds.batch(writtenFinal,failedFinal);
+                if (failedFinal > 0) {
+                    AlertDialog.Builder b = new AlertDialog.Builder(MainActivity.this);
+                    b.setTitle("导入完成（有失败）");
+                    b.setMessage(msg + "\n\n失败行：\n" + failText);
+                    b.setPositiveButton("知道了", null);
+                    styledDialog(b);
+                } else {
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                }
                 renderTab();
             }
         });
+    }
+
+    private static String rowBrief(Txn t) {
+        String who = t.merchant == null || t.merchant.trim().isEmpty()
+                ? "未填写商户" : t.merchant.trim();
+        return who + " " + (t.kind == 1 ? "+¥" : "-¥") + Ui.money(t.cents);
     }
 
     private static String importFingerprint(Txn t) {
@@ -2487,7 +2003,7 @@ public class MainActivity extends Activity {
 
     private void showTxnDialog(final Txn existing, final String titleOverride, final boolean fromOcr) {
         final Calendar cal = Calendar.getInstance();
-        if (existing != null) cal.setTimeInMillis(existing.ts);
+        if (existing != null && existing.ts > 0) cal.setTimeInMillis(existing.ts);
         final int[] kind = {existing == null ? 0 : existing.kind};
         final String[] category = {existing == null ? "餐饮" : existing.category};
 
@@ -2497,6 +2013,7 @@ public class MainActivity extends Activity {
 
         // 预填的新记录（截图识别）id 还是 0，不算编辑已有记录
         final boolean editing = existing != null && existing.id > 0;
+        final boolean[] timeConfirmed = {!fromOcr || (existing != null && existing.ts > 0)};
         String dlgTitle = titleOverride != null ? titleOverride : (editing ? "编辑账目" : "记一笔");
         root.addView(Ui.tv(this, dlgTitle, 17, Ui.TEXT, true));
 
@@ -2608,7 +2125,9 @@ public class MainActivity extends Activity {
         root.addView(note, nlp);
 
         // 时间
-        final TextView time = Ui.tv(this, "时间  " + fullTime(cal.getTimeInMillis()), 13, Ui.SUB, false);
+        final TextView time = Ui.tv(this,
+                timeConfirmed[0] ? "时间  " + fullTime(cal.getTimeInMillis())
+                        : "时间  未识别，请点击设置", 13, Ui.SUB, false);
         time.setBackground(Ui.round(this, Ui.CARD2, 12));
         Ui.pad(time, this, 14, 10, 14, 10);
         LinearLayout.LayoutParams tlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2621,16 +2140,19 @@ public class MainActivity extends Activity {
                         new DatePickerDialog.OnDateSetListener() {
                             @Override
                             public void onDateSet(DatePicker view, int y, int m, int d) {
-                                cal.set(Calendar.YEAR, y);
-                                cal.set(Calendar.MONTH, m);
-                                cal.set(Calendar.DAY_OF_MONTH, d);
+                                final int pickedY = y, pickedM = m, pickedD = d;
                                 new TimePickerDialog(MainActivity.this,
                                         new TimePickerDialog.OnTimeSetListener() {
                                             @Override
                                             public void onTimeSet(TimePicker view, int h, int mi) {
+                                                cal.set(Calendar.YEAR, pickedY);
+                                                cal.set(Calendar.MONTH, pickedM);
+                                                cal.set(Calendar.DAY_OF_MONTH, pickedD);
                                                 cal.set(Calendar.HOUR_OF_DAY, h);
                                                 cal.set(Calendar.MINUTE, mi);
                                                 cal.set(Calendar.SECOND, 0);
+                                                cal.set(Calendar.MILLISECOND, 0);
+                                                timeConfirmed[0] = true;
                                                 time.setText("时间  " + fullTime(cal.getTimeInMillis()));
                                             }
                                         }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), true).show();
@@ -2673,9 +2195,12 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, "金额要大于 0", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                Txn t = existing != null ? existing : new Txn();
+                if (fromOcr && !timeConfirmed[0]) {
+                    Toast.makeText(MainActivity.this, "时间未识别，请先点时间设置", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Txn t = existing != null ? copyTxn(existing) : new Txn();
                 if (!editing) t.id = 0;
-                // 注意：t 与 existing 是同一个对象，必须先存下旧分类再赋值
                 final String oldCategory = editing ? existing.category : "";
                 t.ts = cal.getTimeInMillis();
                 t.cents = cents;
@@ -2683,34 +2208,47 @@ public class MainActivity extends Activity {
                 t.category = category[0];
                 t.merchant = merchant.getText().toString().trim();
                 t.note = note.getText().toString().trim();
-                // 用户改过分类的商户记进记忆表，下次自动套用
-                if (!editing || !oldCategory.equals(t.category)) {
-                    db.rememberMerchant(t.merchant, t.category);
-                }
                 if (!editing) {
                     t.source = fromOcr ? 2 : 1;
                     // 明确区分截图来源与文件导入，导入配对时只把截图记录当候选。
-                    if (fromOcr) t.raw = "ocr:single";
-                    // 截图识别：同金额 + 3 分钟内已有记录 → 先问用户要不要去重
-                    Txn near = fromOcr ? db.findNearbyTxn(cents, t.kind, t.ts - 180000L, t.ts + 180000L) : null;
+                    if (fromOcr) {
+                        t.raw = OcrMatcher.rawFor("ocr:single",
+                                existing == null ? "" : existing.ocrImage, 0);
+                        t.tradeNo = existing == null ? "" : existing.tradeNo;
+                    }
+                }
+                if (!editing && fromOcr) {
+                    java.util.Set<Long> used = new java.util.HashSet<Long>();
+                    final OcrMatcher.Match near = OcrMatcher.find(t, db.listAll(), used);
                     if (near != null) {
                         final Txn cand = t;
                         final AlertDialog dlg = d;
+                        String why = OcrMatcher.R_IMAGE.equals(near.reason)
+                                ? "同一张截图（摘要+行号）已经导入过"
+                                : (OcrMatcher.R_TRADE.equals(near.reason)
+                                ? "交易单号相同"
+                                : (OcrMatcher.R_EXACT.equals(near.reason)
+                                ? "时间、金额、方向和商户完全相同"
+                                : "同金额、时间相差不到 3 分钟"));
                         new AlertDialog.Builder(MainActivity.this)
-                                .setTitle("疑似重复")
-                                .setMessage("账本里已经有一笔：\n" + fullTime(near.ts) + "  ¥" + Ui.money(near.cents)
-                                        + "  " + near.category
-                                        + (near.merchant == null || near.merchant.isEmpty() ? "" : " · " + near.merchant)
-                                        + "\n\n同金额、时间相差不到 3 分钟。要跳过这次吗？")
+                                .setTitle(near.strong ? "发现重复记录" : "疑似重复")
+                                .setMessage("账本里已经有一笔：\n" + fullTime(near.existing.ts)
+                                        + "  ¥" + Ui.money(near.existing.cents)
+                                        + "  " + near.existing.category
+                                        + (near.existing.merchant == null || near.existing.merchant.isEmpty()
+                                        ? "" : " · " + near.existing.merchant)
+                                        + "\n\n" + why + "。要跳过这次吗？")
                                 .setNegativeButton("仍然记入", new android.content.DialogInterface.OnClickListener() {
                                     @Override
                                     public void onClick(android.content.DialogInterface x, int w) {
-                                        db.insertForced(cand);
-                                        Notify.checkBudget(MainActivity.this, db);
-                                        dlg.dismiss();
-                                        monthOffset = 0;
-                                        renderTab();
-                                        Toast.makeText(MainActivity.this, "已记入（未去重）", Toast.LENGTH_SHORT).show();
+                                        Db.InsertResult r = db.insertForcedDetailed(cand);
+                                        if (r.status != Db.INSERT_OK) {
+                                            showEntrySaveError("写入失败，账本没有新增记录；识别结果还在，可以重试。");
+                                            return;
+                                        }
+                                        x.dismiss();
+                                        afterTxnDialogSaved(dlg, cand, false, "", true, true,
+                                                "已记入（未去重）");
                                     }
                                 })
                                 .setPositiveButton("跳过", new android.content.DialogInterface.OnClickListener() {
@@ -2720,29 +2258,60 @@ public class MainActivity extends Activity {
                                         Toast.makeText(MainActivity.this, "已跳过，没有重复记账", Toast.LENGTH_SHORT).show();
                                     }
                                 })
+                                .setNeutralButton("返回修改", null)
                                 .show();
                         return;
                     }
-                    db.insert(t, "");
-                    Notify.checkBudget(MainActivity.this, db);
-                } else {
-                    db.update(t);
                 }
-                d.dismiss();
-                monthOffset = 0;
-                renderTab();
-                Toast.makeText(MainActivity.this, "已保存", Toast.LENGTH_SHORT).show();
+                if (!editing) {
+                    Db.InsertResult r = db.insertDetailed(t, "");
+                    if (r.status != Db.INSERT_OK) {
+                        showEntrySaveError("写入失败，账本没有新增记录；识别结果还在，可以重试。");
+                        return;
+                    }
+                    afterTxnDialogSaved(d, t, false, oldCategory, fromOcr, false, "已保存");
+                } else {
+                    int rows = db.update(t);
+                    if (rows != 1) {
+                        showEntrySaveError("原记录没有更新（可能已被删除或数据异常）；当前输入还在，可以重试。");
+                        return;
+                    }
+                    afterTxnDialogSaved(d, t, true, oldCategory, false, false, "已保存");
+                }
             }
         });
         if (editing) {
             d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    db.delete(existing.id);
+                    if (!deleteWithFeedback(existing.id)) return;
                     d.dismiss();
                     renderTab();
                 }
             });
+        }
+    }
+
+    private void afterTxnDialogSaved(AlertDialog d, Txn t, boolean editing,
+                                     String oldCategory, boolean fromOcr, boolean forced,
+                                     String toast) {
+        sounds.play(t.kind==1 ? LedgerSounds.INCOME : LedgerSounds.EXPENSE);
+        try {
+            if (!editing || oldCategory == null || !oldCategory.equals(t.category)) {
+                db.rememberMerchant(t.merchant, t.category);
+            }
+        } catch (Throwable e) {
+            android.util.Log.e("AutoLedger", "remember merchant failed", e);
+        }
+        Notify.checkBudget(this, db);
+        d.dismiss();
+        monthOffset = 0;
+        renderTab();
+        if (!editing && fromOcr) {
+            showImportSuccessDialog(importedLine(t),
+                    forced ? "已按“仍然记入”保存（未去重）" : "");
+        } else {
+            Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -2805,5 +2374,2635 @@ public class MainActivity extends Activity {
     static long parseCents(String raw) {
         return Rules.parseCents(raw);
     }
-}
 
+    private int balanceColor(long balance) {
+        if (balance < 0) return Ui.EXP;
+        if (balance > 0) return Ui.INC;
+        return Ui.TEXT;
+    }
+
+    private String monthBalanceLabel() {
+        return monthOffset == 0 ? "本月结余" : "当月结余";
+    }
+
+    private String detailBalanceLabel() {
+        return isDetailFilterActive() ? "筛选结余" : monthBalanceLabel();
+    }
+
+    /** A 布局：结余标签独占一行、大号结余另起一行，下方支出/收入两列（标签上、金额下）。 */
+    private LinearLayout summaryAContent(String label, long income, long spent) {
+        long balance = BalanceMath.balance(income, spent);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(Ui.tv(this, label, 12, Ui.SUB, false));
+
+        TextView amount = Ui.tv(this, BalanceMath.signedYuan(balance), 30,
+                balanceColor(balance), true);
+        amount.setSingleLine(true);
+        amount.setAutoSizeTextTypeUniformWithConfiguration(18, 32, 1,
+                TypedValue.COMPLEX_UNIT_SP);
+        LinearLayout.LayoutParams alp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = dp(2);
+        box.addView(amount, alp);
+
+        LinearLayout cols = new LinearLayout(this);
+        cols.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams clp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = dp(10);
+
+        LinearLayout exp = new LinearLayout(this);
+        exp.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        elp.rightMargin = dp(6);
+        exp.setLayoutParams(elp);
+        exp.addView(Ui.tv(this, "支出", 11, Ui.SUB, false));
+        TextView expAmt = Ui.tv(this, BalanceMath.yuan(spent), 16, Ui.EXP, true);
+        expAmt.setSingleLine(true);
+        expAmt.setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1,
+                TypedValue.COMPLEX_UNIT_SP);
+        expAmt.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        exp.addView(expAmt);
+
+        LinearLayout inc = new LinearLayout(this);
+        inc.setOrientation(LinearLayout.VERTICAL);
+        inc.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        inc.addView(Ui.tv(this, "收入", 11, Ui.SUB, false));
+        TextView incAmt = Ui.tv(this, "¥" + BalanceMath.money(income), 16, Ui.INC, true);
+        incAmt.setSingleLine(true);
+        incAmt.setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1,
+                TypedValue.COMPLEX_UNIT_SP);
+        incAmt.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        inc.addView(incAmt);
+
+        cols.addView(exp);
+        cols.addView(inc);
+        box.addView(cols, clp);
+        return box;
+    }
+
+    /** B 布局：第一行结余标签与金额同排；第二行支出、收入各自“标签 + 金额”并排。 */
+    private LinearLayout summaryBContent(String label, long income, long spent) {
+        long balance = BalanceMath.balance(income, spent);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lab = Ui.tv(this, label, 12, Ui.SUB, false);
+        lab.setSingleLine(true);
+        lab.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        lab.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row1.addView(lab);
+        TextView amt = Ui.tv(this, BalanceMath.signedYuan(balance), 22,
+                balanceColor(balance), true);
+        amt.setSingleLine(true);
+        amt.setAutoSizeTextTypeUniformWithConfiguration(15, 22, 1,
+                TypedValue.COMPLEX_UNIT_SP);
+        row1.addView(amt);
+        box.addView(row1);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(6);
+
+        LinearLayout exp = new LinearLayout(this);
+        exp.setOrientation(LinearLayout.HORIZONTAL);
+        exp.setGravity(Gravity.CENTER_VERTICAL);
+        exp.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        exp.addView(Ui.tv(this, "支出 ", 11, Ui.SUB, false));
+        TextView expAmt = Ui.tv(this, BalanceMath.yuan(spent), 14, Ui.EXP, true);
+        expAmt.setSingleLine(true);
+        expAmt.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1,
+                TypedValue.COMPLEX_UNIT_SP);
+        expAmt.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        exp.addView(expAmt);
+
+        LinearLayout inc = new LinearLayout(this);
+        inc.setOrientation(LinearLayout.HORIZONTAL);
+        inc.setGravity(Gravity.CENTER_VERTICAL);
+        inc.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        inc.addView(Ui.tv(this, "收入 ", 11, Ui.SUB, false));
+        TextView incAmt = Ui.tv(this, "¥" + BalanceMath.money(income), 14, Ui.INC, true);
+        incAmt.setSingleLine(true);
+        incAmt.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1,
+                TypedValue.COMPLEX_UNIT_SP);
+        incAmt.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        inc.addView(incAmt);
+
+        row2.addView(exp);
+        row2.addView(inc);
+        box.addView(row2, rlp);
+        return box;
+    }
+
+    private final LedgerSounds sounds=new LedgerSounds();
+
+    private boolean deleteWithFeedback(long id) {
+        try {
+            if (db.delete(id)) {
+                sounds.play(LedgerSounds.DELETE);
+                return true;
+            }
+        } catch (RuntimeException failure) {
+            android.util.Log.e("AutoLedger", "delete failed", failure);
+        }
+        sounds.play(LedgerSounds.ERROR);
+        Toast.makeText(this, "删除失败，请刷新后重试", Toast.LENGTH_SHORT).show();
+        return false;
+    }
+
+    private Switch soundSwitch(final String key) {
+        Switch sw=new Switch(this);
+        sw.setChecked(prefBool(key,!LedgerSounds.FOLLOW.equals(key)));
+        sw.setSoundEffectsEnabled(false);
+        sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener(){
+            @Override public void onCheckedChanged(android.widget.CompoundButton v,boolean value){
+                getSharedPreferences(PREF,MODE_PRIVATE).edit().putBoolean(key,value).apply();
+            }
+        });
+        return sw;
+    }
+
+    private void addSoundOptions(LinearLayout col){
+        LinearLayout box=card();
+        box.addView(settingsHeader("音效设置",null,null));
+        String[] titles={"互动音效","记账音效","机械键盘音","跟随手机静音模式"};
+        String[] keys={LedgerSounds.TOUCH,LedgerSounds.BOOK,LedgerSounds.KEYS,LedgerSounds.FOLLOW};
+        for(int i=0;i<keys.length;i++){
+            box.addView(settingRow(titles[i],soundSwitch(keys[i]),null));
+            box.addView(Ui.divider(this));
+        }
+        int current=getSharedPreferences(PREF,MODE_PRIVATE).getInt(LedgerSounds.VOLUME,LedgerSounds.DEFAULT_VOLUME);
+        final TextView value=Ui.tv(this,current+"%",13,Ui.ACC,false);
+        box.addView(settingRow("音效音量",value,null));
+        android.widget.SeekBar slider=new android.widget.SeekBar(this);
+        slider.setContentDescription("音效音量");
+        slider.setMax(100);
+        slider.setProgress(current);
+        slider.setMinimumHeight(dp(48));
+        slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+            public void onStartTrackingTouch(android.widget.SeekBar bar){}
+            public void onStopTrackingTouch(android.widget.SeekBar bar){}
+            public void onProgressChanged(android.widget.SeekBar bar,int number,boolean user){
+                value.setText(number+"%");
+                if(user) getSharedPreferences(PREF,MODE_PRIVATE).edit().putInt(LedgerSounds.VOLUME,number).apply();
+            }
+        });
+        box.addView(slider);
+        final TextView status=Ui.tv(this,"使用媒体音量。勿扰时不播放，后台自动记账不播放。",12,Ui.SUB,false);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Ui.pad(status,this,16,6,16,14);
+        final int[] cues={LedgerSounds.KEY,LedgerSounds.BACK,LedgerSounds.ENTER,
+            LedgerSounds.EXPENSE,LedgerSounds.INCOME,LedgerSounds.DELETE,LedgerSounds.DONE,
+            LedgerSounds.ERROR,LanCompanion.selected(this)?LedgerSounds.ICE:LedgerSounds.POP};
+        final String[] labels={"数字键","退格与清空","保存键","支出","收入","删除","批量完成","写入失败",LanCompanion.selected(this)?"白龙·岚":"鲸鱼娘"};
+        View preview=settingRow("试听音效",Ui.tv(this,"选择声音 ›",13,Ui.ACC,false),new View.OnClickListener(){
+            @Override public void onClick(View v){
+                AlertDialog.Builder b=new AlertDialog.Builder(MainActivity.this);
+                b.setTitle("试听音效");
+                b.setItems(labels,new android.content.DialogInterface.OnClickListener(){
+                    public void onClick(android.content.DialogInterface dialog,int which){
+                        String result=sounds.preview(cues[which]);
+                        status.setText(labels[which]+" · "+result);
+                        Toast.makeText(MainActivity.this,result,Toast.LENGTH_SHORT).show();
+                    }
+                });
+                b.setNegativeButton("关闭",null);
+                styledDialog(b);
+            }
+        });
+        preview.setSoundEffectsEnabled(false);
+        box.addView(preview);
+        box.addView(status);
+        col.addView(box);
+    }
+
+    void bookmarksReady(android.app.Dialog theatre) {
+        renderKeepScroll();
+        LanCompanion.offer(this,theatre);
+    }
+
+    void companionChanged(boolean lan) {
+        fish.pause();
+        renderKeepScroll();
+        String exchange=lan ? "ds鲸鱼娘　那我先去吃饭啦！\n岚　……你刚才不是一直在吃吗？"
+                : "岚　书签夹好了，交给你啦。\nds鲸鱼娘　收到！这次我把碗放下。";
+        if(prefBool(K_SHOW_BUBBLE,true)) showHandoff(exchange);
+    }
+
+    private TextView handoff;
+    private void showHandoff(String exchange) {
+        final android.widget.FrameLayout root=findViewById(android.R.id.content);
+        if(root==null)return;
+        if(handoff!=null)root.removeView(handoff);
+        final TextView card=Ui.tv(this,exchange,14,Ui.TEXT,false);
+        handoff=card;
+        card.setSingleLine(false);
+        card.setBackground(Ui.round(this,Ui.SELECTED,16));
+        card.setElevation(dp(7));
+        card.setLineSpacing(dp(3),1);
+        card.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Ui.pad(card,this,16,12,16,12);
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+        lp.setMargins(dp(18),0,dp(18),dp(94));
+        root.addView(card,lp);
+        card.postDelayed(new Runnable(){
+            @Override public void run(){
+                root.removeView(card);
+                if(handoff==card)handoff=null;
+            }
+        },3600);
+    }
+
+    private final FishBubbles fish = new FishBubbles();
+
+    private void bindFish(ImageView image, TextView text, FishDialogues.Scene scene,
+                          long income, long spent, long budget) {
+        fish.bind(image, text, scene, income, spent, budget, fishCooldownMs(),
+                prefBool(FishDialogues.K_TAP_ENABLED, FishDialogues.DEFAULT_TAP_ENABLED),
+                prefBool(K_CHAR_ANIM, true), sounds);
+    }
+
+    private boolean compactSummary() {
+        return getResources().getConfiguration().screenWidthDp < 380
+                || getResources().getConfiguration().fontScale >= 1.2f;
+    }
+
+    private View buildHome() {
+        stopCharAnimation();
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setClipToPadding(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        Ui.pad(col, this, 16, 4, 16, 44);
+
+        TextView settings = linkButton("设置");
+        settings.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchTab(3);
+            }
+        });
+        col.addView(pageHeader("小账", 26, settings));
+        col.addView(monthNavV2());
+
+        long from = monthFrom(monthOffset);
+        long to = monthTo(monthOffset);
+        long[] sums = db.sums(from, to);
+        long spent = sums[0];
+        long income = sums[1];
+        long balance = income - spent;
+        boolean showChar = prefBool(K_SHOW_CHARACTER, true);
+        boolean showBubble = prefBool(K_SHOW_BUBBLE, true);
+
+        LinearLayout top = card();
+        Ui.pad(top, this, 16, 16, 16, 16);
+        LinearLayout main = new LinearLayout(this);
+        main.setOrientation(LinearLayout.HORIZONTAL);
+        main.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout left = summaryAContent(monthBalanceLabel(), income, spent);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        main.addView(left);
+
+        ImageView character = null;
+        if (showChar) {
+            character = new WhaleView(this);
+            if(LanCompanion.selected(this)) character.setImageBitmap(LanCompanion.image(this,LanCompanion.BOOK));
+            else character.setImageResource(characterRes());
+            character.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            character.setClickable(false);
+            character.setFocusable(false);
+            character.setContentDescription(LanCompanion.selected(this)?"白龙·岚":"ds鲸鱼娘");
+            boolean compact = compactSummary();
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    dp(compact ? 84 : 108), dp(compact ? 106 : 136));
+            clp.leftMargin = dp(compact ? 4 : 8);
+            main.addView(character, clp);
+        }
+        top.addView(main);
+        if (showChar && !showBubble) bindFish(character,null,FishDialogues.Scene.HOME,income,spent,0);
+        if (showChar && showBubble) {
+            TextView bubble = Ui.tv(this, "", 12, Ui.TEXT, false);
+            bindFish(character, bubble, FishDialogues.Scene.HOME, income, spent,
+                    monthOffset == 0 ? budgetCents() : 0);
+            Ui.pad(bubble, this, 12, 9, 12, 9);
+            bubble.setBackground(Ui.round(this, Ui.SELECTED, 14));
+            LinearLayout.LayoutParams blp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = dp(10);
+            top.addView(bubble, blp);
+        }
+        col.addView(top);
+
+        col.addView(budgetBlock(income, spent));
+        int reviewCount = db.pendingOpenCount();
+        if (reviewCount > 0) {
+            TextView review = linkButton("有 " + reviewCount + " 条自动记账待确认，未计入收支 ›");
+            review.setSingleLine(false);
+            review.setMinHeight(dp(48));
+            review.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { AutoStatusPage.showPending(MainActivity.this); }
+            });
+            col.addView(review);
+        }
+
+        LinearLayout recentHead = new LinearLayout(this);
+        recentHead.setOrientation(LinearLayout.HORIZONTAL);
+        recentHead.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.pad(recentHead, this, 4, 8, 4, 4);
+        TextView rh = Ui.tv(this, "今日流水", 16, Ui.TEXT, true);
+        rh.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        recentHead.addView(rh);
+        TextView all = linkButton("全部 ›");
+        all.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                resetDetailFilters();
+                switchTab(1);
+            }
+        });
+        recentHead.addView(all);
+        col.addView(recentHead);
+
+        // 今日流水独立于上方月份：只看设备本地自然日，包含全部收支和来源。
+        // listRange 的 SQL 是 ts DESC, id DESC，同一分钟的两笔也保持稳定顺序。
+        List<Txn> rows = db.listRange(startOfDayOffset(0), startOfDayOffset(1));
+        if (rows.isEmpty()) {
+            LinearLayout empty = new LinearLayout(this);
+            empty.setOrientation(LinearLayout.VERTICAL);
+            empty.setGravity(Gravity.CENTER);
+            Ui.pad(empty, this, 0, 32, 0, 32);
+            TextView emptyText = Ui.tv(this, "今天还没有记录", 15, Ui.SUB, false);
+            emptyText.setGravity(Gravity.CENTER);
+            empty.addView(emptyText);
+            TextView tip = Ui.tv(this, "点下方 ＋ 记一笔", 12, Ui.HINT, false);
+            LinearLayout.LayoutParams tlp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = dp(6);
+            empty.addView(tip, tlp);
+            col.addView(empty);
+        } else {
+            LinearLayout recentCard = card();
+            for (int i = 0; i < rows.size(); i++) {
+                if (i > 0) recentCard.addView(Ui.divider(this));
+                recentCard.addView(recentRow(rows.get(i)));
+            }
+            col.addView(recentCard);
+        }
+
+        if (character != null) startCharAnimation(character);
+        sv.addView(col);
+        attachScrollMemory(sv);
+        return sv;
+    }
+
+    private LinearLayout pageHeader(String title, float sp, View right) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.pad(row, this, 0, 12, 0, 4);
+        TextView t = Ui.tv(this, title, sp, Ui.TEXT, true);
+        t.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(t);
+        if (right != null) row.addView(right);
+        return row;
+    }
+
+    TextView linkButton(String text) {
+        TextView t = Ui.tv(this, text, 13, Ui.ACC, false);
+        Ui.pad(t, this, 8, 10, 8, 10);
+        t.setMinHeight(dp(48));
+        t.setGravity(Gravity.CENTER);
+        return t;
+    }
+
+    private boolean prefBool(String key, boolean def) {
+        return getSharedPreferences(PREF, MODE_PRIVATE).getBoolean(key, def);
+    }
+
+    private String themeModeLabel() {
+        String m = themeMode();
+        if (THEME_DARK.equals(m)) return "深色";
+        if (THEME_LIGHT.equals(m)) return "浅色";
+        return "跟随系统";
+    }
+
+    private String monthLabelV2(int offset) {
+        return new SimpleDateFormat("yyyy 年 M 月", Locale.CHINA).format(monthCal(offset).getTime());
+    }
+
+    private View monthNavV2() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.pad(row, this, 0, 0, 0, 6);
+        TextView prev = Ui.tv(this, "‹", 22, Ui.SUB, false);
+        prev.setGravity(Gravity.CENTER);
+        prev.setMinWidth(dp(48));
+        prev.setMinHeight(dp(48));
+        prev.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                monthOffset--;
+                renderKeepScroll();
+            }
+        });
+        TextView label = Ui.tv(this, monthLabelV2(monthOffset), 14, Ui.TEXT, true);
+        label.setGravity(Gravity.CENTER);
+        label.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        label.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                monthOffset = 0;
+                renderKeepScroll();
+            }
+        });
+        TextView next = Ui.tv(this, "›", 22, Ui.SUB, false);
+        next.setGravity(Gravity.CENTER);
+        next.setMinWidth(dp(48));
+        next.setMinHeight(dp(48));
+        next.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (monthOffset < 0) {
+                    monthOffset++;
+                    renderKeepScroll();
+                }
+            }
+        });
+        row.addView(prev);
+        row.addView(label);
+        row.addView(next);
+        return row;
+    }
+
+    private View recentRow(final Txn t) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.pad(row, this, 16, 12, 16, 12);
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        String merchant = t.merchant == null ? "" : t.merchant.trim();
+        String note = t.note == null ? "" : t.note.trim();
+        String cat = t.category == null || t.category.trim().isEmpty()
+                ? "其他" : t.category.trim();
+        boolean placeholder = false;
+        String rightName;
+        if (!merchant.isEmpty()) rightName = merchant;
+        else if (!note.isEmpty()) rightName = note;
+        else {
+            rightName = "未填写商户";
+            placeholder = true;
+        }
+        String recentTitle = rightName.equals(cat) ? cat : (cat + " · " + rightName);
+        left.addView(Ui.tv(this, recentTitle, 14, placeholder ? Ui.SUB : Ui.TEXT, false));
+        left.addView(Ui.tv(this, timeLabel(t.ts) + " · " + Txn.sourceName(t.source),
+                11, Ui.HINT, false));
+        row.addView(left);
+        String sign = t.kind == 1 ? "+" : "-";
+        TextView amount = Ui.tv(this, sign + "¥" + Ui.money(t.cents), 16,
+                t.kind == 1 ? Ui.INC : Ui.TEXT, true);
+        row.addView(amount);
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showEntry(t);
+            }
+        });
+        return row;
+    }
+
+    private View budgetBlock(long income, long spent) {
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        long budget = sp.getLong(K_BUDGET, 0);
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams blp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.bottomMargin = dp(8);
+        block.setLayoutParams(blp);
+        Ui.pad(block, this, 4, 0, 4, 0);
+        if (budget <= 0) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(48));
+            TextView left = Ui.tv(this, "月预算", 13, Ui.SUB, false);
+            left.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(left);
+            row.addView(Ui.tv(this, "未设置 · 去设置 ›", 12, Ui.ACC, false));
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showBudgetDialog();
+                }
+            });
+            block.addView(row);
+            return block;
+        }
+        long balance = BalanceMath.balance(income, spent);
+        boolean over = BalanceMath.over(budget, balance);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView budgetTv = Ui.tv(this, "月预算 ¥" + Ui.money(budget), 12, Ui.SUB, false);
+        budgetTv.setSingleLine(true);
+        budgetTv.setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1,
+                TypedValue.COMPLEX_UNIT_SP);
+        budgetTv.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(budgetTv);
+        TextView remainTv = Ui.tv(this, BalanceMath.remainingText(budget, balance), 12,
+                over ? Ui.EXP : Ui.SUB, true);
+        remainTv.setSingleLine(true);
+        remainTv.setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1,
+                TypedValue.COMPLEX_UNIT_SP);
+        row.addView(remainTv);
+        block.addView(row);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams barlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
+        barlp.topMargin = dp(7);
+        barlp.bottomMargin = dp(5);
+        // 净占用 = max(0, -月结余)；条长限制在 0..budget，超限时文字另显示实际比例。
+        float usedW = Math.max(0, Math.min(BalanceMath.netUsed(balance), budget));
+        float restW = Math.max(0, budget - usedW);
+        if (usedW > 0) {
+            View used = new View(this);
+            used.setBackground(Ui.round(this, over ? Ui.EXP : Ui.PRIMARY, 4));
+            used.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.MATCH_PARENT, usedW));
+            bar.addView(used);
+        }
+        if (restW > 0) {
+            View rest = new View(this);
+            rest.setBackground(Ui.round(this, Ui.LINE, 4));
+            rest.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.MATCH_PARENT, restW));
+            bar.addView(rest);
+        }
+        block.addView(bar, barlp);
+        block.addView(Ui.tv(this, BalanceMath.usageText(budget, balance), 11,
+                over ? Ui.EXP : (balance > 0 ? Ui.INC : Ui.HINT), false));
+        return block;
+    }
+
+    private int characterRes() {
+        int id = getResources().getIdentifier("character_review", "drawable", getPackageName());
+        return id != 0 ? id : R.drawable.character_placeholder;
+    }
+
+    /** 统计页坐姿整图；资源缺失时退回首页立绘/占位。 */
+    private int statsCharacterRes() {
+        int id = getResources().getIdentifier("character_sit_review", "drawable", getPackageName());
+        return id != 0 ? id : characterRes();
+    }
+
+    private void stopCharAnimation() {
+        if (charAnimator != null) {
+            charAnimator.cancel();
+            charAnimator = null;
+        }
+    }
+
+    private void startCharAnimation(View v) {
+        if (!prefBool(K_CHAR_ANIM, true)) return;
+        charAnimator = ObjectAnimator.ofFloat(v, "translationY", 0f, (float) -dp(4), 0f);
+        charAnimator.setDuration(900);
+        charAnimator.setRepeatCount(1);
+        charAnimator.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+        charAnimator.start();
+    }
+
+    private View buildDetails() {
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setClipToPadding(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        Ui.pad(col, this, 16, 4, 16, 44);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        TextView searchToggle = linkButton(detailSearchOpen ? "收起" : "搜索");
+        searchToggle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                detailSearchOpen = !detailSearchOpen;
+                renderKeepScroll();
+            }
+        });
+        actions.addView(searchToggle);
+        TextView filter = linkButton("筛选");
+        filter.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showFilterMenu();
+            }
+        });
+        actions.addView(filter);
+        col.addView(pageHeader("明细", 24, actions));
+
+        if (detailSearchOpen) {
+            LinearLayout searchRow = new LinearLayout(this);
+            searchRow.setOrientation(LinearLayout.HORIZONTAL);
+            searchRow.setGravity(Gravity.CENTER_VERTICAL);
+            Ui.pad(searchRow, this, 0, 2, 0, 2);
+            final EditText search = new EditText(this);
+            search.setText(detailQuery);
+            search.setHint("搜索商户、分类、备注");
+            search.setHintTextColor(Ui.HINT);
+            search.setTextColor(Ui.TEXT);
+            search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            search.setSingleLine(true);
+            search.setInputType(InputType.TYPE_CLASS_TEXT);
+            search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+            search.setBackground(Ui.stroke(this, Ui.CARD, Ui.LINE, 14));
+            Ui.pad(search, this, 12, 10, 12, 10);
+            search.setMinHeight(dp(48));
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            slp.rightMargin = dp(8);
+            searchRow.addView(search, slp);
+            search.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+                @Override
+                public boolean onEditorAction(TextView v, int actionId, android.view.KeyEvent event) {
+                    if (actionId == EditorInfo.IME_ACTION_SEARCH
+                            || actionId == EditorInfo.IME_ACTION_DONE
+                            || (event != null
+                            && event.getAction() == android.view.KeyEvent.ACTION_DOWN
+                            && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER)) {
+                        applyDetailSearch(search);
+                        return true;
+                    }
+                    return false;
+                }
+            });
+            TextView apply = linkButton("搜索");
+            apply.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    applyDetailSearch(search);
+                }
+            });
+            searchRow.addView(apply);
+            col.addView(searchRow);
+        }
+
+        if (detailTimeMode == 0) {
+            col.addView(monthNavV2());
+        } else {
+            LinearLayout rangeRow = new LinearLayout(this);
+            rangeRow.setOrientation(LinearLayout.HORIZONTAL);
+            rangeRow.setGravity(Gravity.CENTER_VERTICAL);
+            Ui.pad(rangeRow, this, 4, 2, 4, 2);
+            TextView range = Ui.tv(this, "时间：" + detailRangeLabel(), 13, Ui.TEXT, true);
+            range.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            rangeRow.addView(range);
+            TextView reset = linkButton("重置");
+            reset.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    resetDetailFilters();
+                    renderTab();
+                }
+            });
+            rangeRow.addView(reset);
+            col.addView(rangeRow);
+        }
+
+        LinearLayout kindRow = new LinearLayout(this);
+        kindRow.setOrientation(LinearLayout.HORIZONTAL);
+        kindRow.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.pad(kindRow, this, 0, 0, 0, 2);
+        final int[] kindValues = {-1, 0, 1};
+        final String[] kindNames = {"全部", "支出", "收入"};
+        for (int i = 0; i < kindValues.length; i++) {
+            final int k = kindValues[i];
+            TextView chip = Ui.tv(this, kindNames[i], 12,
+                    detailKind == k ? Ui.ACC : Ui.SUB, detailKind == k);
+            chip.setGravity(Gravity.CENTER);
+            chip.setMinHeight(dp(48));
+            chip.setMinimumWidth(dp(56));
+            Ui.pad(chip, this, 12, 4, 12, 4);
+            Ui.styleChip(chip, detailKind == k);
+            LinearLayout.LayoutParams klp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            klp.rightMargin = dp(4);
+            chip.setLayoutParams(klp);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    detailKind = k;
+                    if (k >= 0 && detailCategory != null) {
+                        boolean ok = false;
+                        for (String c : Rules.categoriesFor(k)) {
+                            if (c.equals(detailCategory)) {
+                                ok = true;
+                                break;
+                            }
+                        }
+                        if (!ok) detailCategory = null;
+                    }
+                    renderTab();
+                }
+            });
+            kindRow.addView(chip);
+        }
+        TextView spacer = new TextView(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+        kindRow.addView(spacer);
+        TextView sourceLink = linkButton("来源：" + detailSourceLabel() + " ▾");
+        sourceLink.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showSourcePicker();
+            }
+        });
+        kindRow.addView(sourceLink);
+        col.addView(kindRow);
+
+        if (isDetailFilterActive()) {
+            LinearLayout banner = new LinearLayout(this);
+            banner.setOrientation(LinearLayout.HORIZONTAL);
+            banner.setGravity(Gravity.CENTER_VERTICAL);
+            Ui.pad(banner, this, 4, 0, 4, 0);
+            TextView b = Ui.tv(this, "筛选：" + detailFilterSummary(), 11, Ui.HINT, false);
+            b.setSingleLine(true);
+            b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            b.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            banner.addView(b);
+            TextView clear = linkButton("清除");
+            clear.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    resetDetailFilters();
+                    renderTab();
+                }
+            });
+            banner.addView(clear);
+            col.addView(banner);
+        }
+
+        List<Txn> filtered = detailFiltered();
+        long spent = 0;
+        long income = 0;
+        for (Txn t : filtered) {
+            if (t.kind == 0) spent += t.cents;
+            else income += t.cents;
+        }
+        LinearLayout sumCard = card();
+        Ui.pad(sumCard, this, 16, 14, 16, 14);
+        sumCard.addView(summaryBContent(detailBalanceLabel(), income, spent));
+        col.addView(sumCard);
+
+        if (filtered.isEmpty()) {
+            LinearLayout empty = new LinearLayout(this);
+            empty.setOrientation(LinearLayout.VERTICAL);
+            empty.setGravity(Gravity.CENTER);
+            Ui.pad(empty, this, 0, 48, 0, 30);
+            empty.addView(Ui.tv(this, isDetailFilterActive() ? "没有符合条件的记录"
+                    : "这个月还没有记录", 15, Ui.SUB, false));
+            TextView tip = Ui.tv(this, isDetailFilterActive() ? "调整筛选条件，或清除筛选"
+                    : "点下方 ＋ 记一笔", 12, Ui.HINT, false);
+            LinearLayout.LayoutParams tlp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = dp(6);
+            empty.addView(tip, tlp);
+            if (isDetailFilterActive()) {
+                TextView clear = linkButton("清除筛选");
+                clear.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        resetDetailFilters();
+                        renderTab();
+                    }
+                });
+                empty.addView(clear);
+            }
+            col.addView(empty);
+        } else {
+            buildGroups(col, filtered, listPeriod == 1);
+        }
+
+        sv.addView(col);
+        attachScrollMemory(sv);
+        return sv;
+    }
+
+    private void applyDetailSearch(EditText search) {
+        detailQuery = search.getText().toString().trim();
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(search.getWindowToken(), 0);
+        renderTab();
+    }
+
+    private long startOfDayOffset(int offset) {
+        Calendar c = Calendar.getInstance();
+        c.set(Calendar.HOUR_OF_DAY, 0);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        c.add(Calendar.DAY_OF_YEAR, offset);
+        return c.getTimeInMillis();
+    }
+
+    private long detailFrom() {
+        switch (detailTimeMode) {
+            case 1:
+                return startOfDayOffset(-6);
+            case 2:
+                return startOfDayOffset(-29);
+            case 3:
+                return 0;
+            case 4:
+                return detailCustomFrom;
+            default:
+                return monthFrom(monthOffset);
+        }
+    }
+
+    private long detailTo() {
+        switch (detailTimeMode) {
+            case 1:
+            case 2:
+                return startOfDayOffset(1);
+            case 3:
+                return Long.MAX_VALUE;
+            case 4:
+                return detailCustomTo;
+            default:
+                return monthTo(monthOffset);
+        }
+    }
+
+    private String detailRangeLabel() {
+        switch (detailTimeMode) {
+            case 1:
+                return "近 7 天";
+            case 2:
+                return "近 30 天";
+            case 3:
+                return "全部时间";
+            case 4:
+                return detailCustomLabel == null || detailCustomLabel.isEmpty()
+                        ? "统计周期" : detailCustomLabel;
+            default:
+                return monthLabelV2(monthOffset);
+        }
+    }
+
+    private String detailSourceLabel() {
+        return detailSource < 0 ? "全部" : Txn.sourceName(detailSource);
+    }
+
+    private String detailTimeOptionLabel() {
+        switch (detailTimeMode) {
+            case 1:
+                return "近 7 天";
+            case 2:
+                return "近 30 天";
+            case 3:
+                return "全部时间";
+            case 4:
+                return "统计周期" + (detailCustomLabel.isEmpty() ? "" : "（" + detailCustomLabel + "）");
+            default:
+                return "按当前选择的月份";
+        }
+    }
+
+    private boolean isDetailFilterActive() {
+        return !detailQuery.isEmpty() || detailKind >= 0 || detailCategory != null
+                || detailMerchant != null
+                || detailSource >= 0 || detailTimeMode != 0;
+    }
+
+    private List<Txn> detailFiltered() {
+        List<Txn> raw = db.listRange(detailFrom(), detailTo());
+        if (!isDetailFilterActive()) return raw;
+        List<Txn> out = new java.util.ArrayList<Txn>();
+        String q = detailQuery.toLowerCase(Locale.ROOT);
+        for (Txn t : raw) {
+            if (detailKind >= 0 && t.kind != detailKind) continue;
+            if (detailCategory != null && !detailCategory.equals(t.category)) continue;
+            if (detailMerchant != null
+                    && !detailMerchant.equals(t.merchant == null ? "" : t.merchant.trim())) continue;
+            if (detailSource >= 0 && t.source != detailSource) continue;
+            if (!q.isEmpty()) {
+                String hay = ((t.merchant == null ? "" : t.merchant) + " "
+                        + (t.category == null ? "" : t.category) + " "
+                        + (t.note == null ? "" : t.note)).toLowerCase(Locale.ROOT);
+                if (!hay.contains(q)) continue;
+            }
+            out.add(t);
+        }
+        return out;
+    }
+
+    private String detailFilterSummary() {
+        List<String> parts = new java.util.ArrayList<String>();
+        if (!detailQuery.isEmpty()) {
+            String q = detailQuery.length() > 14
+                    ? detailQuery.substring(0, 14) + "…" : detailQuery;
+            parts.add("搜索“" + q + "”");
+        }
+        if (detailKind == 0) parts.add("支出");
+        else if (detailKind == 1) parts.add("收入");
+        if (detailCategory != null) parts.add("分类：" + detailCategory);
+        if (detailMerchant != null) {
+            parts.add("商户：" + (detailMerchant.isEmpty() ? "未填写商户" : detailMerchant));
+        }
+        if (detailSource >= 0) parts.add("来源：" + detailSourceLabel());
+        if (detailTimeMode != 0) parts.add("时间：" + detailTimeOptionLabel());
+        StringBuilder sb = new StringBuilder();
+        for (String s : parts) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    private void resetDetailFilters() {
+        detailQuery = "";
+        detailKind = -1;
+        detailCategory = null;
+        detailMerchant = null;
+        detailSource = -1;
+        detailTimeMode = 0;
+        detailCustomFrom = 0;
+        detailCustomTo = 0;
+        detailCustomLabel = "";
+        detailSearchOpen = false;
+    }
+
+    private String[] categoryChoices() {
+        java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<String>();
+        if (detailKind == 1) {
+            for (String c : Rules.categoriesFor(1)) set.add(c);
+        } else if (detailKind == 0) {
+            for (String c : Rules.categoriesFor(0)) set.add(c);
+        } else {
+            for (String c : Rules.categoriesFor(0)) set.add(c);
+            for (String c : Rules.categoriesFor(1)) set.add(c);
+        }
+        String[] out = new String[set.size() + 1];
+        out[0] = "全部分类";
+        int i = 1;
+        for (String c : set) out[i++] = c;
+        return out;
+    }
+
+    private void chooseDialog(String title, String[] options, int selected,
+                              final IntChoice callback) {
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle(title);
+        final AlertDialog[] holder = new AlertDialog[1];
+        b.setSingleChoiceItems(options, selected, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (holder[0] != null) holder[0].dismiss();
+                callback.onChoice(which);
+            }
+        });
+        b.setNegativeButton("取消", null);
+        holder[0] = styledDialog(b);
+    }
+
+    private void showFilterMenu() {
+        String[] items = {
+                "分类：" + (detailCategory == null ? "全部" : detailCategory),
+                "时间：" + detailTimeOptionLabel(),
+                "来源：" + detailSourceLabel(),
+                "分组：" + (listPeriod == 1 ? "按周" : "按天"),
+                "清除全部筛选"
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("筛选");
+        final AlertDialog[] holder = new AlertDialog[1];
+        b.setItems(items, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (holder[0] != null) holder[0].dismiss();
+                if (which == 0) showCategoryPicker();
+                else if (which == 1) showTimePicker();
+                else if (which == 2) showSourcePicker();
+                else if (which == 3) showGroupingPicker();
+                else {
+                    resetDetailFilters();
+                    renderTab();
+                }
+            }
+        });
+        b.setNegativeButton("关闭", null);
+        holder[0] = styledDialog(b);
+    }
+
+    private void showCategoryPicker() {
+        final String[] options = categoryChoices();
+        int selected = 0;
+        if (detailCategory != null) {
+            for (int i = 1; i < options.length; i++) {
+                if (options[i].equals(detailCategory)) {
+                    selected = i;
+                    break;
+                }
+            }
+        }
+        chooseDialog("分类", options, selected, new IntChoice() {
+            @Override
+            public void onChoice(int index) {
+                detailCategory = index == 0 ? null : options[index];
+                renderTab();
+            }
+        });
+    }
+
+    private void showTimePicker() {
+        String[] options = {"按当前选择的月份", "近 7 天", "近 30 天", "全部时间"};
+        int selected = detailTimeMode <= 3 ? detailTimeMode : -1;
+        chooseDialog("时间", options, selected, new IntChoice() {
+            @Override
+            public void onChoice(int index) {
+                detailTimeMode = index;
+                detailCustomFrom = 0;
+                detailCustomTo = 0;
+                detailCustomLabel = "";
+                renderTab();
+            }
+        });
+    }
+
+    private void showSourcePicker() {
+        String[] options = {"全部来源", "自动", "手动", "导入"};
+        chooseDialog("来源", options, detailSource + 1, new IntChoice() {
+            @Override
+            public void onChoice(int index) {
+                detailSource = index - 1;
+                renderTab();
+            }
+        });
+    }
+
+    private void showGroupingPicker() {
+        String[] options = {"按天", "按周"};
+        chooseDialog("分组", options, listPeriod, new IntChoice() {
+            @Override
+            public void onChoice(int index) {
+                listPeriod = index;
+                listCollapsedAll = false;
+                collapsedDays.clear();
+                renderKeepScroll();
+            }
+        });
+    }
+
+    private interface IntChoice {
+        void onChoice(int index);
+    }
+
+    private View buildStatsV2() {
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setClipToPadding(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        Ui.pad(col, this, 16, 4, 16, 44);
+
+        col.addView(pageHeader("统计", 24, statsPeriodTabs()));
+        col.addView(statsDateNav());
+        col.addView(statsSummaryCard());
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        final StatsCharts charts = new StatsCharts(this, db, statsPeriod, statsFrom(), statsTo());
+        col.addView(StatsTabs.create(this, statsTab, new StatsTabs.OnSelect() {
+            @Override public void select(int index) {
+                statsTab = index;
+                resetStatsRankingExpand();
+                charts.render(body, statsTab);
+            }
+        }));
+        col.addView(body, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        charts.render(body, statsTab);
+        sv.addView(col);
+        attachScrollMemory(sv);
+        return sv;
+    }
+
+    private View statsPeriodTabs() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        String[] names = {"月", "周", "年"};
+        for (int i = 0; i < names.length; i++) {
+            final int idx = i;
+            TextView chip = Ui.tv(this, names[i], 12, Ui.SUB, false);
+            chip.setGravity(Gravity.CENTER);
+            chip.setMinHeight(dp(48));
+            chip.setMinimumWidth(dp(48));
+            Ui.pad(chip, this, 12, 4, 12, 4);
+            Ui.styleChip(chip, statsPeriod == idx);
+            LinearLayout.LayoutParams lp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = dp(2);
+            lp.rightMargin = dp(2);
+            chip.setLayoutParams(lp);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (idx == statsPeriod) return;
+                    statsPeriod = idx;
+                    statsOffset = 0;
+                    resetStatsRankingExpand();
+                    renderTab();
+                }
+            });
+            row.addView(chip);
+        }
+        return row;
+    }
+
+    private View statsDateNav() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.pad(row, this, 0, 0, 0, 2);
+        TextView prev = Ui.tv(this, "‹", 22, Ui.SUB, false);
+        prev.setGravity(Gravity.CENTER);
+        prev.setMinWidth(dp(48));
+        prev.setMinHeight(dp(48));
+        prev.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                statsOffset--;
+                resetStatsRankingExpand();
+                renderTab();
+            }
+        });
+        TextView label = Ui.tv(this, statsRangeLabel(), 14, Ui.TEXT, true);
+        label.setGravity(Gravity.CENTER);
+        label.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        label.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                statsOffset = 0;
+                resetStatsRankingExpand();
+                renderTab();
+            }
+        });
+        TextView next = Ui.tv(this, "›", 22, Ui.SUB, false);
+        next.setGravity(Gravity.CENTER);
+        next.setMinWidth(dp(48));
+        next.setMinHeight(dp(48));
+        next.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (statsOffset < 0) {
+                    statsOffset++;
+                    resetStatsRankingExpand();
+                    renderTab();
+                }
+            }
+        });
+        row.addView(prev);
+        row.addView(label);
+        row.addView(next);
+        return row;
+    }
+
+    private View statsSummaryCard() {
+        long from = statsFrom();
+        long to = statsTo();
+        long[] s = db.sums(from, to);
+        long spent = s[0];
+        long income = s[1];
+        boolean showChar = prefBool(K_SHOW_CHARACTER, true);
+
+        FrameLayout stage = new FrameLayout(this);
+        LinearLayout.LayoutParams slp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.bottomMargin = dp(12);
+        stage.setLayoutParams(slp);
+        stage.setClipChildren(false);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Ui.round(this, Ui.CARD, 18));
+        final boolean compact = compactSummary();
+        final int charW = compact ? 72 : 89;
+        final int charH = compact ? 84 : 104;
+        final int charTop = 4;
+        // 卡片上沿约为整图高度的 73%（104×0.73≈76dp）；上方留出角色空间。
+        final int cardTop = showChar ? charTop + Math.round(charH * 0.73f) : 0;
+        // Reserve the seated mascot width only on the numeric summary.
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = dp(cardTop);
+        stage.addView(card, clp);
+
+        LinearLayout numbers = summaryAContent(statsBalanceLabel(), income, spent);
+        if (showChar) numbers.setPadding(0, 0, dp(charW - 2), 0);
+        card.addView(numbers);
+
+        ImageView character = null;
+        if (showChar) {
+            character = new WhaleView(this);
+            if(LanCompanion.selected(this)) character.setImageBitmap(LanCompanion.image(this,LanCompanion.SIT));
+            else character.setImageResource(statsCharacterRes());
+            character.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            character.setClickable(false);
+            character.setFocusable(false);
+            character.setContentDescription(LanCompanion.selected(this)?"白龙·岚":"ds鲸鱼娘");
+            FrameLayout.LayoutParams chlp = new FrameLayout.LayoutParams(dp(charW), dp(charH),
+                    Gravity.TOP | Gravity.END);
+            chlp.topMargin = dp(charTop);
+            chlp.rightMargin = dp(8);
+            stage.addView(character, chlp);
+            if (prefBool(K_SHOW_BUBBLE, true)) {
+                TextView message = Ui.tv(this, "", 12, Ui.TEXT, false);
+                Ui.pad(message, this, 10, 7, 10, 7);
+                message.setBackground(Ui.round(this, Ui.SELECTED, 14));
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                params.topMargin = dp(10);
+                message.setSingleLine(false);
+                card.addView(message, params);
+                bindFish(character, message, FishDialogues.Scene.STATS, income, spent,
+                        statsPeriod == 0 && statsOffset == 0 ? budgetCents() : 0);
+            } else bindFish(character,null,FishDialogues.Scene.STATS,income,spent,0);
+        }
+        if (character != null) startCharAnimation(character);
+        return stage;
+    }
+
+    private long statsYearFrom(int offset) {
+        Calendar c = Calendar.getInstance();
+        c.set(Calendar.MONTH, Calendar.JANUARY);
+        c.set(Calendar.DAY_OF_MONTH, 1);
+        c.set(Calendar.HOUR_OF_DAY, 0);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        c.add(Calendar.YEAR, offset);
+        return c.getTimeInMillis();
+    }
+
+    private long statsFrom() {
+        if (statsPeriod == 0) return monthFrom(statsOffset);
+        if (statsPeriod == 1) return TrendSeries.weekBoundary(System.currentTimeMillis(), statsOffset);
+        return statsYearFrom(statsOffset);
+    }
+
+    private long statsTo() {
+        if (statsPeriod == 0) return monthTo(statsOffset);
+        if (statsPeriod == 1) return TrendSeries.weekBoundary(System.currentTimeMillis(), statsOffset + 1);
+        return statsYearFrom(statsOffset + 1);
+    }
+
+    private String statsRangeLabel() {
+        if (statsPeriod == 0) return monthLabelV2(statsOffset);
+        if (statsPeriod == 1) {
+            long from = statsFrom();
+            long to = statsTo() - 1;
+            SimpleDateFormat f = new SimpleDateFormat("M 月 d 日", Locale.CHINA);
+            return f.format(new Date(from)) + " - " + f.format(new Date(to));
+        }
+        return new SimpleDateFormat("yyyy 年", Locale.CHINA).format(new Date(statsFrom()));
+    }
+
+    private String statsBalanceLabel() {
+        if (statsPeriod == 0) return statsOffset == 0 ? "本月结余" : "当月结余";
+        if (statsPeriod == 1) return statsOffset == 0 ? "本周结余" : "当周结余";
+        return statsOffset == 0 ? "本年结余" : "当年结余";
+    }
+
+    void openDetailsFromStats(String category, int kind) {
+        resetDetailFilters();
+        detailKind = kind;
+        detailCategory = category;
+        detailTimeMode = 4;
+        detailCustomFrom = statsFrom();
+        detailCustomTo = statsTo();
+        detailCustomLabel = statsRangeLabel();
+        detailReturnToStats = true;
+        switchTab(1);
+    }
+
+    void openMerchantDetailsFromStats(String merchant, int kind) {
+        resetDetailFilters();
+        detailKind = kind;
+        detailMerchant = merchant == null ? "" : merchant.trim();
+        detailTimeMode = 4;
+        detailCustomFrom = statsFrom();
+        detailCustomTo = statsTo();
+        detailCustomLabel = statsRangeLabel();
+        detailReturnToStats = true;
+        switchTab(1);
+    }
+
+    private void resetStatsRankingExpand() {
+        statsMerchantExpanded = false;
+        statsIncomeExpanded = false;
+    }
+
+    private View buildSettingsV2() {
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setClipToPadding(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        Ui.pad(col, this, 16, 4, 16, 44);
+        col.addView(pageHeader("设置", 24, null));
+
+        // ---- 自动记账 ----
+        LinearLayout auto = card();
+        final boolean access = Notify.listenerEnabled(this);
+        final boolean a11y = accessibilityEnabled();
+        auto.addView(settingsHeader("自动记账", "运行状态 ›", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAutoStatusDialog();
+            }
+        }));
+        auto.addView(Ui.divider(this));
+        auto.addView(settingRow("通知读取",
+                Ui.tv(this, (access ? "已授权" : "未开启") + " ›", 12,
+                        access ? Ui.INC : Ui.HINT, false),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        openListenerSettings();
+                    }
+                }));
+        auto.addView(Ui.divider(this));
+        auto.addView(settingRow("无障碍读屏",
+                Ui.tv(this, (a11y ? "已开启" : "未开启") + " ›", 12,
+                        a11y ? Ui.INC : Ui.HINT, false),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        openAccessibilitySettings();
+                    }
+                }));
+        auto.addView(Ui.divider(this));
+        Switch a11yAlertSw = new Switch(this);
+        a11yAlertSw.setChecked(Notify.a11yAlertEnabled(this));
+        a11yAlertSw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                        .putBoolean(Notify.K_A11Y_ALERT, isChecked).apply();
+                if (!isChecked) Notify.cancelA11yOff(MainActivity.this);
+            }
+        });
+        auto.addView(settingRow("无障碍关闭提醒", a11yAlertSw, null));
+        auto.addView(Ui.divider(this));
+        Switch confirmSw = new Switch(this);
+        confirmSw.setChecked(Notify.confirmEnabled(this));
+        confirmSw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                        .putBoolean(Notify.K_CONFIRM, isChecked).apply();
+            }
+        });
+        auto.addView(settingRow("记账后通知", confirmSw, null));
+        auto.addView(Ui.divider(this));
+        Switch dedupSw = new Switch(this);
+        dedupSw.setChecked(getSharedPreferences(PREF, MODE_PRIVATE)
+                .getBoolean(LedgerService.K_DEDUP, true));
+        dedupSw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                        .putBoolean(LedgerService.K_DEDUP, isChecked).apply();
+            }
+        });
+        auto.addView(settingRow("跨应用同额待确认", dedupSw, null));
+        auto.addView(Ui.divider(this));
+        auto.addView(settingRow("电池优化与诊断记录",
+                Ui.tv(this, "›", 16, Ui.HINT, false),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showBatteryLogsDialog();
+                    }
+                }));
+        auto.addView(Ui.divider(this));
+        TextView autoHint = Ui.tv(this,
+                "权限说明：通知读取与无障碍读屏仅在本机处理，不上传；拒绝任一权限不影响手动记账和账单导入。",
+                11, Ui.HINT, false);
+        Ui.pad(autoHint, this, 16, 10, 16, 12);
+        auto.addView(autoHint);
+        col.addView(auto);
+
+        // ---- 外观与角色 ----
+        LinearLayout look = card();
+        look.addView(settingsHeader("外观与角色", null, null));
+        look.addView(settingRow("主题",
+                Ui.tv(this, themeModeLabel() + " ›", 12, Ui.ACC, false),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showThemePicker();
+                    }
+                }));
+        look.addView(Ui.divider(this));
+        final Switch charSw = new Switch(this);
+        final Switch bubbleSw = new Switch(this);
+        final Switch animSw = new Switch(this);
+        final Switch tapSw = new Switch(this);
+        final TextView fishCooldownValue = Ui.tv(this,
+                FishDialogues.cooldownLabel(fishCooldownMs()), 12, Ui.ACC, false);
+        final View fishCooldownRow = settingRow("台词冷却", fishCooldownValue,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showFishCooldownPicker(fishCooldownValue);
+                    }
+                });
+        boolean showChar = prefBool(K_SHOW_CHARACTER, true);
+        charSw.setChecked(showChar);
+        bubbleSw.setChecked(prefBool(K_SHOW_BUBBLE, true));
+        animSw.setChecked(prefBool(K_CHAR_ANIM, true));
+        tapSw.setChecked(prefBool(FishDialogues.K_TAP_ENABLED, FishDialogues.DEFAULT_TAP_ENABLED));
+        bubbleSw.setEnabled(showChar);
+        bubbleSw.setAlpha(showChar ? 1f : 0.35f);
+        animSw.setEnabled(showChar);
+        animSw.setAlpha(showChar ? 1f : 0.35f);
+        tapSw.setEnabled(showChar);
+        tapSw.setAlpha(showChar ? 1f : 0.35f);
+        fishCooldownRow.setEnabled(showChar);
+        fishCooldownRow.setAlpha(showChar ? 1f : 0.35f);
+        charSw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                        .putBoolean(K_SHOW_CHARACTER, isChecked).apply();
+                bubbleSw.setEnabled(isChecked);
+                bubbleSw.setAlpha(isChecked ? 1f : 0.35f);
+                animSw.setEnabled(isChecked);
+                animSw.setAlpha(isChecked ? 1f : 0.35f);
+                tapSw.setEnabled(isChecked);
+                tapSw.setAlpha(isChecked ? 1f : 0.35f);
+                fishCooldownRow.setEnabled(isChecked);
+                fishCooldownRow.setAlpha(isChecked ? 1f : 0.35f);
+            }
+        });
+        bubbleSw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                        .putBoolean(K_SHOW_BUBBLE, isChecked).apply();
+            }
+        });
+        animSw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                        .putBoolean(K_CHAR_ANIM, isChecked).apply();
+            }
+        });
+        tapSw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                        .putBoolean(FishDialogues.K_TAP_ENABLED, isChecked).apply();
+            }
+        });
+        look.addView(settingRow(LanCompanion.unlocked(this)?"显示看板娘":"显示 ds鲸鱼娘", charSw, null));
+        LanCompanion.addSelector(this,look);
+        look.addView(Ui.divider(this));
+        look.addView(settingRow("对话气泡", bubbleSw, null));
+        look.addView(Ui.divider(this));
+        look.addView(settingRow("角色动效", animSw, null));
+        look.addView(Ui.divider(this));
+        look.addView(settingRow("触摸互动", tapSw, null));
+        look.addView(Ui.divider(this));
+        look.addView(fishCooldownRow);
+
+        look.addView(Ui.divider(this));
+        look.addView(settingRow("场景台词预览",
+                Ui.tv(this, "›", 16, Ui.HINT, false),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showFishScenePicker();
+                    }
+                }));
+        TextView fishHint = Ui.tv(this,
+                "试试连点、长按、在头顶轻划或左右滑动。冷却只限制换台词。",
+                11, Ui.HINT, false);
+        Ui.pad(fishHint, this, 16, 0, 16, 12);
+        look.addView(fishHint);
+        col.addView(look);
+        addSoundOptions(col);
+
+        // ---- 预算与数据 ----
+        LinearLayout data = card();
+        data.addView(settingsHeader("预算与数据", null, null));
+        final long bud = budgetCents();
+        data.addView(settingRow("月度预算",
+                Ui.tv(this, (bud <= 0 ? "未设置" : "¥" + Ui.money(bud)) + " ›", 12,
+                        bud <= 0 ? Ui.HINT : Ui.ACC, false),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showBudgetDialog();
+                    }
+                }));
+        TextView budHint = Ui.tv(this,
+                "预算剩余 = 月预算 + 月结余；收入会抵扣预算，剩余为负才超限；超限时只提醒一次。",
+                11, Ui.HINT, false);
+        Ui.pad(budHint, this, 16, 0, 16, 12);
+        data.addView(budHint);
+        data.addView(Ui.divider(this));
+        data.addView(settingRow("数据管理与导出",
+                Ui.tv(this, "›", 16, Ui.HINT, false),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showDataManagementDialog();
+                    }
+                }));
+        data.addView(Ui.divider(this));
+        data.addView(settingRow("关于小账 · 形象鸣谢",
+                Ui.tv(this, "›", 16, Ui.HINT, false),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showAboutDialog();
+                    }
+                }));
+        col.addView(data);
+
+        sv.addView(col);
+        attachScrollMemory(sv);
+        return sv;
+    }
+
+    private View settingsHeader(String title, String linkText, View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(48));
+        Ui.pad(row, this, 16, 12, 12, 4);
+        TextView t = Ui.tv(this, title, 15, Ui.TEXT, true);
+        t.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(t);
+        if (linkText != null) row.addView(Ui.tv(this, linkText, 12, Ui.ACC, false));
+        if (click != null) row.setOnClickListener(click);
+        return row;
+    }
+
+    private void showAutoStatusDialog() {
+        AutoStatusPage.show(this);
+    }
+
+    private void showBatteryLogsDialog() {
+        boolean ok = ignoringBatteryOptimizations();
+        final String[] items = {
+                "电池优化：" + (ok ? "已允许" : "未允许"),
+                "诊断记录（脱敏，最近 100 条） ›"
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("电池优化与诊断记录");
+        final AlertDialog[] holder = new AlertDialog[1];
+        b.setItems(items, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (holder[0] != null) holder[0].dismiss();
+                if (which == 0) requestIgnoreBattery();
+                else AutoStatusPage.showDiagnostics(MainActivity.this);
+            }
+        });
+        b.setNegativeButton("关闭", null);
+        holder[0] = styledDialog(b);
+    }
+
+    private void showDataManagementDialog() {
+        final String[] items = {
+                "导出 CSV",
+                "清空商户记忆（" + db.countMerchantRules() + " 个）",
+                "按当前规则重新分类",
+                "合并重复记录",
+                "清空全部数据"
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("数据管理与导出（" + db.countAll() + " 条账目）");
+        final AlertDialog[] holder = new AlertDialog[1];
+        b.setItems(items, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (holder[0] != null) holder[0].dismiss();
+                if (which == 0) doExport();
+                else if (which == 1) confirmClearMemory();
+                else if (which == 2) confirmReclassify();
+                else if (which == 3) confirmMergeDup();
+                else confirmClearAll();
+            }
+        });
+        b.setNegativeButton("关闭", null);
+        holder[0] = styledDialog(b);
+    }
+
+    private void showAboutDialog() {
+        String version = "2.0.0";
+        try {
+            version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable ignored) {
+        }
+        NightShift.about(this, version, sounds);
+    }
+
+    private void showThemePicker() {
+        String mode = themeMode();
+        int selected = THEME_SYSTEM.equals(mode) ? 0 : (THEME_LIGHT.equals(mode) ? 1 : 2);
+        String[] options = {"跟随系统", "浅色", "深色"};
+        chooseDialog("主题", options, selected, new IntChoice() {
+            @Override
+            public void onChoice(int index) {
+                SharedPreferences.Editor ed = getSharedPreferences(PREF, MODE_PRIVATE).edit();
+                if (index == 0) {
+                    ed.putString(K_THEME_MODE, THEME_SYSTEM).remove(K_DARK);
+                } else if (index == 1) {
+                    ed.putString(K_THEME_MODE, THEME_LIGHT).putBoolean(K_DARK, false);
+                } else {
+                    ed.putString(K_THEME_MODE, THEME_DARK).putBoolean(K_DARK, true);
+                }
+                ed.apply();
+                recreate();
+            }
+        });
+    }
+
+    /** 读取并归一化点击冷却；非法存储值回落 6 秒。 */
+    private long fishCooldownMs() {
+        long stored = getSharedPreferences(PREF, MODE_PRIVATE)
+                .getLong(FishDialogues.K_COOLDOWN_MS, FishDialogues.DEFAULT_COOLDOWN_MS);
+        return FishDialogues.normalizeCooldown(stored);
+    }
+
+    /** 设置页：选择点击冷却（3/6/12 秒）。 */
+    private void showFishCooldownPicker(final TextView valueView) {
+        chooseDialog("台词冷却", FishDialogues.cooldownLabels(),
+                FishDialogues.cooldownIndex(fishCooldownMs()), new IntChoice() {
+                    @Override
+                    public void onChoice(int index) {
+                        long[] options = FishDialogues.cooldownOptions();
+                        int safe = Math.max(0, Math.min(index, options.length - 1));
+                        long picked = options[safe];
+                        getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                                .putLong(FishDialogues.K_COOLDOWN_MS, picked).apply();
+                        valueView.setText(FishDialogues.cooldownLabel(picked));
+                    }
+                });
+    }
+
+    /** 设置页：先选首页/统计场景，再预览该场景的预览稿台词。 */
+    private void showFishScenePicker() {
+        chooseDialog("场景台词预览（选一个场景）",
+                new String[]{LanCompanion.selected(this)?"首页 · 抱书":"首页 · 捧碗", "统计 · 坐姿"}, 0, new IntChoice() {
+                    @Override
+                    public void onChoice(int index) {
+                        showFishScenePreview(index == 0
+                                ? FishDialogues.Scene.HOME : FishDialogues.Scene.STATS);
+                    }
+                });
+    }
+
+    private void showFishScenePreview(FishDialogues.Scene scene) {
+        if(LanCompanion.selected(this)){
+            boolean stats=scene==FishDialogues.Scene.STATS;
+            AlertDialog.Builder preview=new AlertDialog.Builder(this);
+            preview.setTitle(stats?"岚 · 统计台词":"岚 · 首页台词");
+            preview.setMessage(LanLines.preview(stats));
+            preview.setPositiveButton("知道了",null);
+            styledDialog(preview);
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(FishDialogues.COPY_STATUS).append(" · 不评价消费\n");
+        FishDialogues.Mood[] moods = {
+                FishDialogues.Mood.EMPTY, FishDialogues.Mood.NORMAL,
+                FishDialogues.Mood.POSITIVE, FishDialogues.Mood.OVER_BUDGET
+        };
+        for (FishDialogues.Mood mood : moods) {
+            sb.append("\n【").append(FishDialogues.moodLabel(mood)).append("】\n");
+            for (String line : FishDialogues.lines(scene, mood)) {
+                sb.append("· ").append(line).append("\n");
+            }
+        }
+        WhaleLines.preview(sb,scene==FishDialogues.Scene.STATS);
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle(FishDialogues.sceneLabel(scene) + "台词（预览）");
+        b.setMessage(sb.toString().trim());
+        b.setPositiveButton("知道了", null);
+        styledDialog(b);
+    }
+
+    void showEntry(Txn existing) {
+        showEntry(existing, 0);
+    }
+
+    private void showEntry(Txn existing, int initialTab) {
+        if (entryDialog != null && entryDialog.isShowing()) {
+            dismissEntry();
+        }
+        entryExisting = existing;
+        if (existing != null) {
+            entryKind = existing.kind;
+            entryAmount = Ui.plain(existing.cents);
+            entryCategory = existing.category;
+            entryMerchant = existing.merchant == null ? "" : existing.merchant;
+            entryNote = existing.note == null ? "" : existing.note;
+            entryCal = Calendar.getInstance();
+            entryCal.setTimeInMillis(existing.ts);
+            entryDirty = false;
+        } else {
+            entryKind = 0;
+            entryAmount = "";
+            entryCategory = "餐饮";
+            entryMerchant = "";
+            entryNote = "";
+            entryCal = Calendar.getInstance();
+            entryDirty = false;
+        }
+        entryTab = existing == null ? initialTab : 0;
+        EntryDialog d = new EntryDialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        entryContainer = new FrameLayout(this);
+        entryContainer.setBackgroundColor(Ui.BG);
+        entryContainer.setFitsSystemWindows(true);
+        d.setContentView(entryContainer);
+        d.setCanceledOnTouchOutside(false);
+        d.setCancelable(false);
+        entryDialog = d;
+        d.show();
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Ui.BG));
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+            w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            w.setStatusBarColor(Ui.BG);
+            w.setNavigationBarColor(Ui.BG);
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+        refreshEntry();
+    }
+
+    private void refreshEntry() {
+        if (entryContainer == null) return;
+        entryAmountView = null;
+        entryContainer.removeAllViews();
+        entryContainer.addView(buildEntryRoot(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private View buildEntryRoot() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Ui.BG);
+        root.addView(buildEntryHeader());
+        if (entryExisting == null) root.addView(buildEntryTabs());
+        View body;
+        if (entryExisting == null && entryTab != 0) {
+            body = buildEntryModePanel();
+        } else {
+            body = buildEntryManualPanel();
+        }
+        root.addView(body, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return root;
+    }
+
+    private View buildEntryHeader() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.pad(row, this, 8, 8, 8, 4);
+        TextView close = Ui.tv(this, "×", 26, Ui.SUB, false);
+        close.setGravity(Gravity.CENTER);
+        close.setMinWidth(dp(48));
+        close.setMinHeight(dp(48));
+        close.setContentDescription("关闭");
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeEntry();
+            }
+        });
+        row.addView(close);
+        TextView title = Ui.tv(this, entryExisting == null ? "记一笔" : "编辑账目",
+                19, Ui.TEXT, true);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(title);
+        if (entryExisting != null) {
+            TextView del = Ui.tv(this, "删除", 13, Ui.EXP, false);
+            del.setGravity(Gravity.CENTER);
+            del.setMinHeight(dp(48));
+            Ui.pad(del, this, 10, 0, 6, 0);
+            del.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    confirmDeleteEntry();
+                }
+            });
+            row.addView(del);
+        }
+        return row;
+    }
+
+    private View buildEntryTabs() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Ui.pad(row, this, 12, 0, 12, 4);
+        String[] names = {"手动记账", "截图识别", "导入账单"};
+        for (int i = 0; i < names.length; i++) {
+            final int idx = i;
+            TextView tab = Ui.tv(this, names[i], 13, Ui.SUB, false);
+            tab.setGravity(Gravity.CENTER);
+            tab.setMinHeight(dp(48));
+            Ui.pad(tab, this, 4, 4, 4, 4);
+            Ui.styleChip(tab, entryTab == idx);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.leftMargin = dp(3);
+            lp.rightMargin = dp(3);
+            tab.setLayoutParams(lp);
+            tab.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    entryTab = idx;
+                    refreshEntry();
+                }
+            });
+            row.addView(tab);
+        }
+        return row;
+    }
+
+    private View buildEntryManualPanel() {
+        // 矮屏：把金额类型与金额合一行、时间与备注合一行，保留固定自定义键盘。
+        boolean compact = getResources().getConfiguration().screenHeightDp < 700;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout amountWrap = new LinearLayout(this);
+        amountWrap.setOrientation(LinearLayout.VERTICAL);
+        Ui.pad(amountWrap, this, 16, compact ? 2 : 4, 16, 0);
+        amountWrap.addView(buildEntryAmountCard(compact));
+        panel.addView(amountWrap);
+
+        ScrollView formScroll = new ScrollView(this);
+        formScroll.setFillViewport(true);
+        formScroll.setClipToPadding(false);
+        LinearLayout formWrap = new LinearLayout(this);
+        formWrap.setOrientation(LinearLayout.VERTICAL);
+        Ui.pad(formWrap, this, 16, compact ? 6 : 10, 16, compact ? 4 : 8);
+        formWrap.addView(buildEntryFormCard(compact));
+        formScroll.addView(formWrap);
+        panel.addView(formScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        panel.addView(buildEntryKeypad(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(232)));
+        return panel;
+    }
+
+    private TextView entryTypeToggle(final int kind, String label) {
+        TextView chip = Ui.tv(this, label, 13, Ui.SUB, false);
+        chip.setGravity(Gravity.CENTER);
+        chip.setMinHeight(dp(48));
+        chip.setMinimumWidth(dp(64));
+        Ui.pad(chip, this, 12, 6, 12, 6);
+        Ui.styleChip(chip, entryKind == kind);
+        LinearLayout.LayoutParams lp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = dp(6);
+        chip.setLayoutParams(lp);
+        chip.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setEntryKind(kind);
+            }
+        });
+        return chip;
+    }
+
+    private View buildEntryAmountCard(boolean compact) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Ui.round(this, Ui.CARD, 18));
+        Ui.pad(card, this, 16, compact ? 6 : 10, 16, compact ? 8 : 14);
+
+        String[] types = {"支出", "收入"};
+        TextView amount;
+        if (compact) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            for (int i = 0; i < types.length; i++) {
+                row.addView(entryTypeToggle(i, types[i]));
+            }
+            TextView yen = Ui.tv(this, "¥", 20, Ui.SUB, false);
+            LinearLayout.LayoutParams yenLp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            yenLp.leftMargin = dp(4);
+            row.addView(yen, yenLp);
+            amount = Ui.tv(this, "0.00", 30, Ui.TEXT, true);
+            amount.setGravity(Gravity.END);
+            amount.setSingleLine(true);
+            amount.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            amount.setAutoSizeTextTypeUniformWithConfiguration(18, 32, 1,
+                    TypedValue.COMPLEX_UNIT_SP);
+            row.addView(amount);
+            card.addView(row);
+        } else {
+            LinearLayout typeRow = new LinearLayout(this);
+            typeRow.setOrientation(LinearLayout.HORIZONTAL);
+            typeRow.setGravity(Gravity.CENTER_VERTICAL);
+            for (int i = 0; i < types.length; i++) {
+                typeRow.addView(entryTypeToggle(i, types[i]));
+            }
+            card.addView(typeRow);
+
+            LinearLayout amountRow = new LinearLayout(this);
+            amountRow.setOrientation(LinearLayout.HORIZONTAL);
+            amountRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams arlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            arlp.topMargin = dp(2);
+            TextView yen = Ui.tv(this, "¥", 24, Ui.SUB, false);
+            amountRow.addView(yen);
+            amount = Ui.tv(this, "0.00", 38, Ui.TEXT, true);
+            amount.setGravity(Gravity.END);
+            amount.setSingleLine(true);
+            amount.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            amount.setAutoSizeTextTypeUniformWithConfiguration(22, 40, 1,
+                    TypedValue.COMPLEX_UNIT_SP);
+            amountRow.addView(amount);
+            card.addView(amountRow, arlp);
+        }
+        entryAmountView = amount;
+        updateEntryAmountDisplay();
+        return card;
+    }
+
+    private View buildEntryFormCard(boolean compact) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Ui.round(this, Ui.CARD, 18));
+        Ui.pad(card, this, 16, compact ? 4 : 6, 16, compact ? 2 : 4);
+
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout cats = new LinearLayout(this);
+        cats.setOrientation(LinearLayout.HORIZONTAL);
+        cats.setGravity(Gravity.CENTER_VERTICAL);
+        String[] top = entryTopCategories();
+        for (String name : top) {
+            TextView chip = entryCategoryChip(name, name.equals(entryCategory));
+            LinearLayout.LayoutParams lp = Ui.mp(this, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(6);
+            chip.setLayoutParams(lp);
+            cats.addView(chip);
+        }
+        TextView more = entryCategoryChip("更多", false);
+        more.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showEntryMoreCategories();
+            }
+        });
+        cats.addView(more);
+        hsv.addView(cats);
+        card.addView(hsv);
+        card.addView(Ui.divider(this));
+
+        String merchantDisplay = entryMerchant.isEmpty() ? "点击填写" : entryMerchant;
+        card.addView(entryFieldRow("商户", merchantDisplay, true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showEntryTextDialog(true);
+            }
+        }));
+        card.addView(Ui.divider(this));
+        String noteDisplay = entryNote.isEmpty() ? "点击填写" : entryNote;
+        if (compact) {
+            LinearLayout pair = new LinearLayout(this);
+            pair.setOrientation(LinearLayout.HORIZONTAL);
+            pair.setGravity(Gravity.CENTER_VERTICAL);
+            pair.setMinimumHeight(dp(48));
+            pair.addView(entryCompactField("时间", entryTimeLabel(), new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showEntryTimePicker();
+                }
+            }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            pair.addView(entryCompactField("备注", noteDisplay, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showEntryTextDialog(false);
+                }
+            }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            card.addView(pair);
+        } else {
+            card.addView(entryFieldRow("时间", entryTimeLabel(), true, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showEntryTimePicker();
+                }
+            }));
+            card.addView(Ui.divider(this));
+            card.addView(entryFieldRow("备注", noteDisplay, false, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showEntryTextDialog(false);
+                }
+            }));
+        }
+        return card;
+    }
+
+    private View entryCompactField(String label, String value, View.OnClickListener click) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_VERTICAL);
+        col.setMinimumHeight(dp(48));
+        Ui.pad(col, this, 0, 4, 0, 4);
+        col.addView(Ui.tv(this, label, 11, Ui.SUB, false));
+        TextView val = Ui.tv(this, value, 13, "点击填写".equals(value) ? Ui.HINT : Ui.TEXT, false);
+        val.setSingleLine(true);
+        val.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(val);
+        col.setOnClickListener(click);
+        return col;
+    }
+
+    private TextView entryCategoryChip(String name, boolean selected) {
+        TextView chip = Ui.tv(this, name, 13, selected ? Ui.ACC : Ui.SUB, selected);
+        chip.setGravity(Gravity.CENTER);
+        chip.setMinHeight(dp(48));
+        Ui.pad(chip, this, 14, 6, 14, 6);
+        Ui.styleChip(chip, selected);
+        chip.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!name.equals(entryCategory)) {
+                    entryCategory = name;
+                    entryDirty = true;
+                    refreshEntry();
+                }
+            }
+        });
+        return chip;
+    }
+
+    private View entryFieldRow(String label, String value, boolean arrow,
+                               View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(48));
+        Ui.pad(row, this, 0, 11, 0, 11);
+        TextView lab = Ui.tv(this, label, 14, Ui.SUB, false);
+        lab.setMinWidth(dp(50));
+        row.addView(lab);
+        boolean empty = "点击填写".equals(value);
+        TextView val = Ui.tv(this, value, 14, empty ? Ui.HINT : Ui.TEXT, false);
+        val.setSingleLine(true);
+        val.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        vlp.leftMargin = dp(10);
+        val.setLayoutParams(vlp);
+        row.addView(val);
+        if (arrow) row.addView(Ui.tv(this, "›", 17, Ui.HINT, false));
+        row.setOnClickListener(click);
+        return row;
+    }
+
+    private View buildEntryKeypad() {
+        LinearLayout pad = new LinearLayout(this);
+        pad.setOrientation(LinearLayout.HORIZONTAL);
+        Ui.pad(pad, this, 8, 6, 8, 8);
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 3f));
+        String[][] rows = {{"7", "8", "9"}, {"4", "5", "6"}, {"1", "2", "3"}, {".", "0", "00"}};
+        for (String[] labels : rows) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            for (final String label : labels) {
+                TextView key = entryKey(label, Ui.TEXT, Ui.CARD, 22, false);
+                LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                klp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                key.setLayoutParams(klp);
+                key.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        sounds.play(LedgerSounds.KEY);
+                        appendEntryAmount(label);
+                    }
+                });
+                row.addView(key);
+            }
+            left.addView(row);
+        }
+        pad.addView(left);
+
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        TextView back = entryKey("⌫", Ui.SUB, Ui.CARD, 21, false);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        blp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        back.setLayoutParams(blp);
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sounds.play(LedgerSounds.BACK);
+                entryBackspace();
+            }
+        });
+        right.addView(back);
+        TextView clear = entryKey("清空", Ui.SUB, Ui.CARD, 13, false);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        clp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        clear.setLayoutParams(clp);
+        clear.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sounds.play(LedgerSounds.BACK);
+                if (!entryAmount.isEmpty()) {
+                    entryAmount = "";
+                    entryDirty = true;
+                    updateEntryAmountDisplay();
+                }
+            }
+        });
+        right.addView(clear);
+        TextView save = entryKey("保存这笔", Ui.ON_PRIMARY, Ui.PRIMARY, 16, true);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 2f);
+        slp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        save.setLayoutParams(slp);
+        save.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sounds.play(LedgerSounds.ENTER);
+                entrySave();
+            }
+        });
+        right.addView(save);
+        pad.addView(right);
+        return pad;
+    }
+
+    private TextView entryKey(String label, int color, int background, float sp, boolean bold) {
+        TextView key = Ui.tv(this, label, sp, color, bold);
+        key.setGravity(Gravity.CENTER);
+        key.setMinHeight(dp(48));
+        key.setSoundEffectsEnabled(false);
+        key.setBackground(Ui.round(this, background, 14));
+        key.setClickable(true);
+        return key;
+    }
+
+    private View buildEntryModePanel() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        Ui.pad(col, this, 16, 8, 16, 24);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Ui.round(this, Ui.CARD, 18));
+        Ui.pad(card, this, 20, 20, 20, 20);
+        boolean shot = entryTab == 1;
+        card.addView(Ui.tv(this, shot ? "截图识别" : "导入账单", 20, Ui.TEXT, true));
+        TextView desc = Ui.tv(this,
+                shot ? "选一张支付成功页，或微信 / 支付宝账单列表截图。\n\n"
+                        + "本机离线 OCR 识别金额、方向、时间与商户，逐笔核对后才能入账；图片不上传。\n\n"
+                        + "切换回「手动记账」，已经填写的内容仍然保留。"
+                        : "支持微信 Excel、支付宝 CSV 账单文件。\n\n"
+                        + "普通导入：先预览新增与疑似重复，确认后才写入账本。\n"
+                        + "智能对账：逐笔核对已匹配 / 疑似漏记 / 疑似重复 / 待核对，再选择处理。\n\n"
+                        + "文件只在本机解析；切换回「手动记账」，已经填写的内容仍然保留。"
+                        ,
+                13, Ui.SUB, false);
+        desc.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams dlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = dp(10);
+        card.addView(desc, dlp);
+        TextView go = Ui.primaryButton(this, shot ? "选择截图" : "选择 CSV / XLSX");
+        LinearLayout.LayoutParams glp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        glp.topMargin = dp(18);
+        go.setLayoutParams(glp);
+        go.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (shot) pickImage();
+                else doImport();
+            }
+        });
+        card.addView(go);
+        if (!shot) {
+            TextView rec = Ui.tv(this, "智能对账（逐笔核对差异）", 14, Ui.ACC, true);
+            rec.setGravity(Gravity.CENTER);
+            rec.setMinHeight(dp(48));
+            rec.setFocusable(true);
+            rec.setClickable(true);
+            Ui.pad(rec, this, 16, 12, 16, 12);
+            rec.setBackground(Ui.stroke(this, Ui.CARD, Ui.ACC, 14));
+            LinearLayout.LayoutParams rlp = Ui.mp(this, ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = dp(10);
+            rec.setLayoutParams(rlp);
+            rec.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    launchReconcile();
+                }
+            });
+            card.addView(rec);
+        }
+        col.addView(card);
+        sv.addView(col);
+        return sv;
+    }
+
+    private void launchReconcile() {
+        try {
+            startActivity(new Intent(MainActivity.this, ReconcileActivity.class));
+            dismissEntry();
+        } catch (Throwable t) {
+            Toast.makeText(this, "打不开智能对账，请重试", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String[] entryTopCategories() {
+        String[] order = entryKind == 1
+                ? new String[]{"工资", "转账", "红包", "退款"}
+                : new String[]{"餐饮", "购物", "交通", "娱乐"};
+        if (entryCategory != null && !entryCategory.isEmpty()) {
+            boolean found = false;
+            for (String s : order) if (s.equals(entryCategory)) found = true;
+            if (!found) {
+                for (String s : Rules.categoriesFor(entryKind)) {
+                    if (s.equals(entryCategory)) {
+                        order[order.length - 1] = entryCategory;
+                        break;
+                    }
+                }
+            }
+        }
+        return order;
+    }
+
+    private void setEntryKind(int kind) {
+        if (kind == entryKind) return;
+        entryKind = kind;
+        boolean ok = false;
+        for (String c : Rules.categoriesFor(kind)) {
+            if (c.equals(entryCategory)) {
+                ok = true;
+                break;
+            }
+        }
+        if (!ok) entryCategory = kind == 1 ? "收入" : "餐饮";
+        entryDirty = true;
+        refreshEntry();
+    }
+
+    private void showEntryMoreCategories() {
+        final String[] options = Rules.categoriesFor(entryKind);
+        int selected = 0;
+        for (int i = 0; i < options.length; i++) {
+            if (options[i].equals(entryCategory)) {
+                selected = i;
+                break;
+            }
+        }
+        chooseDialog("更多分类", options, selected, new IntChoice() {
+            @Override
+            public void onChoice(int index) {
+                if (!options[index].equals(entryCategory)) {
+                    entryCategory = options[index];
+                    entryDirty = true;
+                }
+                refreshEntry();
+            }
+        });
+    }
+
+    private void showEntryTextDialog(final boolean merchant) {
+        final String old = merchant ? entryMerchant : entryNote;
+        final EditText et = new EditText(this);
+        et.setText(old);
+        et.setHint(merchant ? "例如 星砂饭堂" : "例如 午餐");
+        et.setHintTextColor(Ui.HINT);
+        et.setTextColor(Ui.TEXT);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        et.setSingleLine(true);
+        et.setInputType(InputType.TYPE_CLASS_TEXT);
+        et.setBackground(Ui.round(this, Ui.CARD2, 12));
+        Ui.pad(et, this, 14, 12, 14, 12);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        Ui.pad(box, this, 16, 12, 16, 2);
+        box.addView(et);
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle(merchant ? "商户" : "备注");
+        b.setView(box);
+        b.setNegativeButton("取消", null);
+        b.setPositiveButton("保存", null);
+        final AlertDialog d = styledDialog(b);
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String val = et.getText().toString().trim();
+                if (!val.equals(old)) {
+                    if (merchant) entryMerchant = val;
+                    else entryNote = val;
+                    entryDirty = true;
+                }
+                d.dismiss();
+                refreshEntry();
+            }
+        });
+    }
+
+    private void showEntryTimePicker() {
+        final Calendar cal = (Calendar) entryCal.clone();
+        DatePickerDialog dp = new DatePickerDialog(this, new DatePickerDialog.OnDateSetListener() {
+            @Override
+            public void onDateSet(DatePicker view, int y, int m, int d) {
+                cal.set(Calendar.YEAR, y);
+                cal.set(Calendar.MONTH, m);
+                cal.set(Calendar.DAY_OF_MONTH, d);
+                new TimePickerDialog(MainActivity.this, new TimePickerDialog.OnTimeSetListener() {
+                    @Override
+                    public void onTimeSet(TimePicker view, int h, int mi) {
+                        cal.set(Calendar.HOUR_OF_DAY, h);
+                        cal.set(Calendar.MINUTE, mi);
+                        cal.set(Calendar.SECOND, 0);
+                        cal.set(Calendar.MILLISECOND, 0);
+                        entryCal = cal;
+                        entryDirty = true;
+                        refreshEntry();
+                    }
+                }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), true).show();
+            }
+        }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH));
+        dp.show();
+    }
+
+    private String entryTimeLabel() {
+        return new SimpleDateFormat("M 月 d 日 HH:mm", Locale.CHINA)
+                .format(new Date(entryCal.getTimeInMillis()));
+    }
+
+    private void appendEntryAmount(String s) {
+        if (s == null || s.isEmpty()) return;
+        if (entryAmount.contains(".")) {
+            if (".".equals(s)) return;
+            int dot = entryAmount.indexOf('.');
+            int decimals = entryAmount.length() - dot - 1;
+            int room = 2 - decimals;
+            if (room <= 0) return;
+            if (s.length() > room) s = s.substring(0, room);
+            entryAmount += s;
+        } else {
+            if (".".equals(s)) {
+                entryAmount = entryAmount.isEmpty() ? "0." : entryAmount + ".";
+            } else if ("0".equals(entryAmount)) {
+                entryAmount = s;
+            } else if (entryAmount.isEmpty() && "00".equals(s)) {
+                entryAmount = "0";
+            } else {
+                entryAmount += s;
+            }
+            if (entryAmount.length() > 10) {
+                entryAmount = entryAmount.substring(0, 10);
+            }
+        }
+        entryDirty = true;
+        updateEntryAmountDisplay();
+    }
+
+    private void entryBackspace() {
+        if (entryAmount.isEmpty()) return;
+        entryAmount = entryAmount.substring(0, entryAmount.length() - 1);
+        entryDirty = true;
+        updateEntryAmountDisplay();
+    }
+
+    private void updateEntryAmountDisplay() {
+        if (entryAmountView == null) return;
+        if (entryAmount.isEmpty()) {
+            entryAmountView.setText("0.00");
+            entryAmountView.setTextColor(Ui.HINT);
+        } else {
+            entryAmountView.setText(entryAmount);
+            entryAmountView.setTextColor(Ui.TEXT);
+        }
+    }
+
+    private void entrySave() {
+        String raw = entryAmount;
+        if (raw.endsWith(".")) raw = raw.substring(0, raw.length() - 1);
+        long cents;
+        try {
+            cents = parseCents(raw);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "金额格式不对，示例：12.50", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (cents <= 0) {
+            Toast.makeText(this, "金额要大于 0", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (entryCategory == null || entryCategory.isEmpty()) {
+            entryCategory = entryKind == 1 ? "收入" : "餐饮";
+        }
+        // 编辑时在临时对象上改，只有数据库确实更新成功才关闭页面/动商户记忆。
+        Txn t = entryExisting != null ? copyTxn(entryExisting) : new Txn();
+        String oldCategory = entryExisting != null ? entryExisting.category : "";
+        if (entryExisting == null) t.id = 0;
+        t.ts = entryCal.getTimeInMillis();
+        t.cents = cents;
+        t.kind = entryKind;
+        t.category = entryCategory;
+        t.merchant = entryMerchant.trim();
+        t.note = entryNote.trim();
+        boolean saved;
+        if (entryExisting == null) {
+            t.source = 1;
+            try {
+                long id = db.insert(t, "");
+                saved = id > 0;
+                if (!saved) showEntrySaveError("账本没有接受这条新记录，可能存储异常；草稿已保留，可以重试。");
+            } catch (RuntimeException e) {
+                android.util.Log.e("AutoLedger", "manual insert failed", e);
+                saved = false;
+                showEntrySaveError("写入过程出错，账本未改动；草稿已保留，可以重试。");
+            }
+        } else {
+            try {
+                int rows = db.update(t);
+                saved = rows == 1;
+                if (!saved) showEntrySaveError("没有找到可更新的原记录，可能已被删除；草稿已保留。");
+            } catch (RuntimeException e) {
+                android.util.Log.e("AutoLedger", "manual update failed", e);
+                saved = false;
+                showEntrySaveError("更新过程出错，原记录未改动；草稿已保留，可以重试。");
+            }
+        }
+        if (!saved) return;
+        boolean lanIncome=entryExisting==null && t.kind==1 && LanCompanion.selected(this)
+                && prefBool(K_SHOW_CHARACTER,true) && prefBool(K_SHOW_BUBBLE,true);
+        if (entryExisting == null || !oldCategory.equals(t.category)) {
+            try {
+                db.rememberMerchant(t.merchant, t.category);
+            } catch (RuntimeException e) {
+                android.util.Log.e("AutoLedger", "remember merchant failed", e);
+            }
+        }
+        Notify.checkBudget(this, db);
+        dismissEntry();
+        renderKeepScroll();
+        sounds.play(t.kind==1 ? LedgerSounds.INCOME : LedgerSounds.EXPENSE);
+        Toast.makeText(this, lanIncome ? "岚　"+fish.incomeLine() : "已保存", Toast.LENGTH_SHORT).show();
+    }
+
+    private Txn copyTxn(Txn s) {
+        Txn t = new Txn();
+        t.id = s.id;
+        t.ts = s.ts;
+        t.cents = s.cents;
+        t.kind = s.kind;
+        t.category = s.category;
+        t.merchant = s.merchant;
+        t.note = s.note;
+        t.source = s.source;
+        t.raw = s.raw;
+        t.srcCat = s.srcCat;
+        t.tradeNo = s.tradeNo;
+        t.ocrImage = s.ocrImage;
+        t.ocrRow = s.ocrRow;
+        return t;
+    }
+
+    private void showEntrySaveError(String detail) {
+        sounds.play(LedgerSounds.ERROR);
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("保存失败");
+        b.setMessage(detail + "\n\n当前输入都还在，可以关掉提示后重试。");
+        b.setPositiveButton("继续修改", null);
+        styledDialog(b);
+    }
+
+    private void confirmDeleteEntry() {
+        if (entryExisting == null) return;
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("删除这笔？")
+                .setMessage("¥" + Ui.money(entryExisting.cents)
+                        + (entryExisting.merchant.isEmpty() ? "" : " · " + entryExisting.merchant)
+                        + "\n删除后无法恢复。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        if (!deleteWithFeedback(entryExisting.id)) return;
+                        Notify.checkBudget(MainActivity.this, db);
+                        dismissEntry();
+                        renderKeepScroll();
+                        Toast.makeText(MainActivity.this, "已删除", Toast.LENGTH_SHORT).show();
+                    }
+                });
+        styledDialog(b);
+    }
+
+    private void closeEntry() {
+        if (entryDialog == null || !entryDialog.isShowing()) return;
+        if (!entryDirty) {
+            dismissEntry();
+            return;
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle(entryExisting == null ? "放弃这笔？" : "放弃修改？")
+                .setMessage(entryExisting == null
+                        ? "还没有保存，退出后输入的内容不会保留。"
+                        : "修改还没有保存，退出后会恢复原样。")
+                .setNegativeButton("继续编辑", null)
+                .setPositiveButton("放弃", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        dismissEntry();
+                    }
+                });
+        styledDialog(b);
+    }
+
+    private void dismissEntry() {
+        if (entryDialog != null) entryDialog.dismiss();
+        entryDialog = null;
+        entryContainer = null;
+        entryAmountView = null;
+        entryDirty = false;
+        entryExisting = null;
+    }
+
+    private class EntryDialog extends Dialog {
+        EntryDialog(Context c) {
+            super(c);
+        }
+
+        @Override
+        public void onBackPressed() {
+            closeEntry();
+        }
+    }
+}

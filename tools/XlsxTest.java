@@ -36,7 +36,7 @@ public class XlsxTest {
     }
 
     public static void main(String[] args) throws Exception {
-        String dir = args.length > 0 ? args[0] : "E:\\AndroidBuild\\xlsxtest";
+        String dir = args.length > 0 ? args[0] : ".";
 
         System.out.println("== 微信风格 xlsx（说明行 + 文本日期 + 数字金额）");
         byte[] w = read(dir + "\\wechat_style.xlsx");
@@ -47,14 +47,14 @@ public class XlsxTest {
         check("跳过行数", p.skippedRows, 1);
         Txn t0 = p.items.get(0);
         check("金额(19.9)", t0.cents, 1990L);
-        check("商户", t0.merchant, "瑞幸咖啡");
+        check("商户", t0.merchant, "星砂咖啡");
         check("分类=餐饮", t0.category, "餐饮");
         check("方向=支出", t0.kind, 0);
         check("时间", fmt(t0.ts), "2026-11-03 12:30:15");
         check("来源=导入", t0.source, 2);
         check("第2条金额(23.5)", p.items.get(1).cents, 2350L);
         check("第3条=收入", p.items.get(2).kind, 1);
-        check("全家便利店=购物", p.items.get(3).category, "购物");
+        check("星砂便利店=购物", p.items.get(3).category, "购物");
 
         System.out.println("\n== 支付宝风格 xlsx（日期是 Excel 序列号）");
         byte[] a = read(dir + "\\serial_dates.xlsx");

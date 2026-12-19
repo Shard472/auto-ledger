@@ -45,9 +45,9 @@ public class ScreenParserTest {
 
         System.out.println("\n== 支付宝：转账给个人");
         ScreenParser.Hit h4 = ScreenParser.parse(L(
-                "付款成功", "¥200.00", "收款人", "张三", "完成"));
+                "付款成功", "¥200.00", "收款人", "甲某", "完成"));
         check("金额", h4.cents, 20000L);
-        check("商户", h4.merchant, "张三");
+        check("商户", h4.merchant, "甲某");
 
         System.out.println("\n== 只有金额、没有商户名");
         ScreenParser.Hit h5 = ScreenParser.parse(L("支付成功", "¥9.90", "完成"));
@@ -55,8 +55,8 @@ public class ScreenParserTest {
         check("商户为空", h5.merchant, "");
 
         System.out.println("\n== 标签与名字写在同一行");
-        ScreenParser.Hit h6 = ScreenParser.parse(L("支付成功", "¥18.00", "商户：瑞幸咖啡", "完成"));
-        check("商户", h6.merchant, "瑞幸咖啡");
+        ScreenParser.Hit h6 = ScreenParser.parse(L("支付成功", "¥18.00", "商户：星砂咖啡", "完成"));
+        check("商户", h6.merchant, "星砂咖啡");
 
         System.out.println("\n== 千分位金额");
         ScreenParser.Hit h7 = ScreenParser.parse(L("支付成功", "¥1,234.56", "商户", "某店"));

@@ -23,10 +23,15 @@ public final class OcrParser {
         public int amtCenter;          // 金额行的纵向中心（像素），二次复核用
         public int amtTol;             // 金额行高度容差（像素）
         public String correctedFrom = "";   // 商户名被账本纠正前的原文（空=没纠正）
+        public String dateSource = "";      // full/row/relative/group/base/missing，保留日期来源
+        public String tradeNo = "";         // 交易单号/订单号（截图能识别时用于优先去重）
+        public String imageDigest = "";     // 截图原文件摘要（同图重导识别）
+        public int ocrRow = -1;             // 稳定行号（同图重导识别）
     }
 
     /** 低于这个置信度的金额行会标「请核对」（3/5 这类数字最容易认错） */
     public static final float LOW_CONF = 0.80f;
+    private static final long DAY_MS = 24L * 60L * 60L * 1000L;
 
     private static final String[] LABELS = {
             "收款方", "收款人", "商户名称", "商户", "商家", "收款商户", "付款给", "对方", "交易对方"
@@ -47,6 +52,17 @@ public final class OcrParser {
     /** 支付宝账单列表常用相对日期：今天 09:07 / 昨天 20:15 / 前天 08:30 */
     private static final Pattern BILL_REL_TIME = Pattern.compile(
             "(今天|昨天|前天)\\s*([01]?\\d|2[0-3]):(\\d{2})");
+    /** 日期分组标题（没有时分，单独占一行）：今天 / 昨天 / 4月10日 / 4-10 / 2026年4月10日 */
+    private static final Pattern BILL_GROUP_REL = Pattern.compile("^(今天|昨天|前天)$");
+    private static final Pattern BILL_GROUP_MD = Pattern.compile(
+            "^(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*日$");
+    private static final Pattern BILL_GROUP_NUM = Pattern.compile(
+            "^(\\d{1,2})\\s*[-/]\\s*(\\d{1,2})$");
+    private static final Pattern BILL_GROUP_FULL = Pattern.compile(
+            "^(20\\d{2})\\s*[-/年]\\s*(\\d{1,2})\\s*[-/月]\\s*(\\d{1,2})\\s*日?$");
+    /** 只有时分（可能属于上面的日期分组标题）。 */
+    private static final Pattern BILL_TIME_ONLY = Pattern.compile(
+            "^([01]?\\d|2[0-3]):([0-5]\\d)(?::([0-5]\\d))?$");
     /** 账单列表里的金额：-18.00 / +33.00（带正负号） */
     private static final Pattern SIGNED_AMOUNT = Pattern.compile(
             "([+-])\\s*[¥￥]?\\s*(\\d[\\d,]*\\.\\d{2})");
@@ -69,6 +85,12 @@ public final class OcrParser {
     };
     private static final Pattern NEG_PREFIX = Pattern.compile("(?:优惠|红包|立减|积分|折扣|余额|原价|退款|退回|减免)");
     private static final Pattern YEAR = Pattern.compile("(20\\d{2})\\s*(?:年|[-/])");
+    /** 年份/年月标题（只作用于后续分组；完整交易日期行不参与）。 */
+    private static final Pattern YEAR_MONTH = Pattern.compile("(20\\d{2})\\s*年\\s*(\\d{1,2})\\s*月");
+    private static final Pattern YEAR_MONTH_NUM = Pattern.compile(
+            "(20\\d{2})\\s*[-/]\\s*(\\d{1,2})(?=\\s*[-/])");
+    private static final Pattern TRADE_NO = Pattern.compile(
+            "(?:交易单号|交易订单号|订单号|商户单号|交易号)\\s*[:：]?\\s*([A-Za-z0-9_-]{6,})");
     private static final Pattern AMOUNT_TOKEN = Pattern.compile(
             "[¥￥]\\s*\\d[\\d,]*\\.\\d{1,2}|\\d[\\d,]*\\.\\d{1,2}\\s*元|\\d[\\d,]*\\.\\d{2}");
     /** 带正负号的金额：-17.23 / -¥17.23 / +¥3.00（符号在货币符号前后都能认） */
@@ -100,6 +122,22 @@ public final class OcrParser {
     public static final class Bill {
         public boolean billLike;
         public final java.util.List<Hit> items = new java.util.ArrayList<Hit>();
+        /** 有相对日期/只有时分/无年份日期，但调用方没有可靠截图日期，需要先选整图基准日。 */
+        public boolean needsBaseDate;
+        public String imageDigest = "";
+        public long baseDate = 0;
+    }
+
+    private static final class DateVal {
+        final long ts;
+        final String source;
+        final boolean needsBase;
+
+        DateVal(long ts, String source, boolean needsBase) {
+            this.ts = ts;
+            this.source = source;
+            this.needsBase = needsBase;
+        }
     }
 
     private static final String[] BILL_NOISE = {
@@ -182,8 +220,18 @@ public final class OcrParser {
      * 同行里「商户 + 金额」配对、下一行日期归上一笔；汇总行（支出¥… 收入¥…）只取合计值，不当交易。
      */
     public static Bill parseBill(java.util.List<Line> lines) {
+        return parseBill(lines, System.currentTimeMillis());
+    }
+
+    /**
+     * 解析账单列表截图。
+     * @param baseDateMs 截图拍摄日/用户选择的整图基准日（毫秒）；0 表示没有可靠基准。
+     *                   显式交易日期优先；相对日期/只有时分/无年份日期在没有基准时记 needsBaseDate。
+     */
+    public static Bill parseBill(java.util.List<Line> lines, long baseDateMs) {
         Bill out = new Bill();
         if (lines == null || lines.isEmpty()) return out;
+        long baseDay = startOfDay(baseDateMs);
 
         // 归一化符号/全角数字（保留原坐标与置信度）
         java.util.List<Line> norm = new java.util.ArrayList<Line>(lines.size());
@@ -193,23 +241,19 @@ public final class OcrParser {
         }
         lines = norm;
 
-        int year = Calendar.getInstance().get(Calendar.YEAR);
-        for (Line l : lines) {
-            Matcher ym = YEAR.matcher(l.text);
-            if (ym.find()) {
-                year = Integer.parseInt(ym.group(1));
-                break;
-            }
-        }
-
-        int dateCount = 0, amtCount = 0;
+        int dateCount = 0, groupCount = 0, timeOnlyCount = 0, amtCount = 0;
         for (Line l : lines) {
             String s = l.text.trim();
             if (s.isEmpty()) continue;
-            if (billTime(s, year) > 0) dateCount++;
+            if (isGroupHeader(s)) groupCount++;
+            else if (looksLikeBillDate(s)) dateCount++;
+            else if (BILL_TIME_ONLY.matcher(s).matches()) timeOnlyCount++;
             if (SIGNED_AMOUNT.matcher(s).find() || AMOUNT_ONLY.matcher(s).find()) amtCount++;
         }
-        if (dateCount < 2 || amtCount < 2) return out;
+        if (amtCount < 2) return out;
+        int clues = dateCount + groupCount + Math.min(2, timeOnlyCount);
+        if (clues < 2) return out;
+        if (dateCount + groupCount == 0 && timeOnlyCount < 2) return out;
         out.billLike = true;
 
         // 按纵向位置聚成视觉行
@@ -244,7 +288,12 @@ public final class OcrParser {
         }
 
         String pendingMerchant = "";
-        long pendingTime = 0;
+        DateVal pendingDate = null;
+        DateVal groupDate = null;
+        int pendingMinute = -1;
+        int activeYear = 0;
+        int headerMonth = 0;
+        int lastAmbiguousMonth = 0;
         for (java.util.List<Line> row : rows) {
             java.util.Collections.sort(row, new java.util.Comparator<Line>() {
                 @Override
@@ -256,22 +305,80 @@ public final class OcrParser {
             for (Line x : row) all.append(x.text).append(' ');
             String rowText = all.toString().trim();
 
+            // 年份/年月标题只影响它后面的分组；完整交易日期行（带时分）不参与年份上下文，
+            // 否则一行的年份会把同图别的年份分组带偏。
+            for (Line x : row) {
+                String st = x.text.trim();
+                if (st.isEmpty()) continue;
+                if (looksLikeBillDate(st) || BILL_TIME_ONLY.matcher(st).matches()) continue;
+                String ns = normalize(st);
+                Matcher ym = YEAR_MONTH.matcher(ns);
+                if (ym.find()) {
+                    activeYear = Integer.parseInt(ym.group(1));
+                    headerMonth = Integer.parseInt(ym.group(2));
+                    lastAmbiguousMonth = 0;
+                    continue;
+                }
+                Matcher ynum = YEAR_MONTH_NUM.matcher(ns);
+                if (ynum.find()) {
+                    activeYear = Integer.parseInt(ynum.group(1));
+                    headerMonth = Integer.parseInt(ynum.group(2));
+                    lastAmbiguousMonth = 0;
+                    continue;
+                }
+                Matcher yr = YEAR.matcher(ns);
+                if (yr.find()) {
+                    activeYear = Integer.parseInt(yr.group(1));
+                    headerMonth = 0;
+                    lastAmbiguousMonth = 0;
+                }
+            }
+
+            // 日期分组标题（今天/昨天/4月10日/2026年4月10日）：只更新后续行的组日期。
+            if (isGroupHeader(rowText)) {
+                DateVal gv = resolveGroupDate(rowText, activeYear, headerMonth, baseDay);
+                if (gv != null) {
+                    groupDate = gv;
+                    if (gv.needsBase) out.needsBaseDate = true;
+                    lastAmbiguousMonth = trackAmbiguousMonth(out, ambiguousMonth(rowText), baseDay,
+                            activeYear, headerMonth, lastAmbiguousMonth);
+                    pendingDate = null;
+                    pendingMinute = -1;
+                    pendingMerchant = "";
+                    continue;
+                }
+            }
+
             // 顶部汇总行（支出¥… 收入¥…）：一律跳过，既不当交易，也不拿来算账/校验
             // —— 截图可能没截全，顶部合计不一定等于可见明细之和，不能依赖它。
             if (rowText.contains("支出") && rowText.contains("收入")) continue;
             if (rowText.matches("^支出\\s*[¥￥]?\\s*[\\d,]+\\.\\d{1,2}\\s*$")) continue;
             if (rowText.matches("^收入\\s*[¥￥]?\\s*[\\d,]+\\.\\d{1,2}\\s*$")) continue;
-            if (isBillNoise(rowText)) continue;
+            boolean timeOnlyRow = BILL_TIME_ONLY.matcher(normalize(rowText).trim()).matches();
+            if (isBillNoise(rowText) && !looksLikeBillDate(rowText) && !timeOnlyRow) continue;
 
             Line amountLine = null;
-            Line dateLine = null;
+            DateVal rowDate = null;
+            int timeOnlyMinute = -1;
             StringBuilder merchantBuf = new StringBuilder();
             for (Line x : row) {
                 String s = x.text.trim();
                 if (s.isEmpty()) continue;
-                if (dateLine == null && billTime(s, year) > 0) {
-                    dateLine = x;
+                if (rowDate == null && looksLikeBillDate(s)) {
+                    rowDate = resolveBillTime(s, activeYear, headerMonth, baseDay);
+                    if (rowDate.needsBase) out.needsBaseDate = true;
+                    lastAmbiguousMonth = trackAmbiguousMonth(out, ambiguousMonth(s), baseDay,
+                            activeYear, headerMonth, lastAmbiguousMonth);
                     continue;
+                }
+                if (timeOnlyMinute < 0) {
+                    Matcher tm = BILL_TIME_ONLY.matcher(s);
+                    if (tm.matches()) {
+                        int hh = Integer.parseInt(tm.group(1));
+                        int mm = Integer.parseInt(tm.group(2));
+                        timeOnlyMinute = hh * 60 + mm;
+                        continue;
+                    }
                 }
                 if (amountLine == null) {
                     Matcher am = SIGNED_AMOUNT.matcher(s);
@@ -291,19 +398,29 @@ public final class OcrParser {
             }
             String merchant = merchantBuf.toString().trim();
 
-            if (dateLine != null) {
-                long t = billTime(dateLine.text, year);
-                if (t > 0) {
-                    if (amountLine == null) {
-                        // 只有日期：补给上一笔
-                        for (int i = out.items.size() - 1; i >= 0; i--) {
-                            if (out.items.get(i).ts == 0) {
-                                out.items.get(i).ts = t;
-                                break;
-                            }
-                        }
-                    } else {
-                        pendingTime = t;
+            // 日期行（带时分）通常出现在交易行下方：先补上一笔未定时间的记录，
+            // 否则留给下一笔。分组标题只影响所属行，不覆盖显式交易日期。
+            if (rowDate != null && amountLine == null) {
+                if (rowDate.ts > 0) {
+                    if (!assignUnresolvedTime(out, rowDate.ts, rowDate.source)) pendingDate = rowDate;
+                }
+            }
+
+            // 只有时分的行（日期来自组标题或截图基准日）；先补上一笔未定时间的记录，否则留给下一笔。
+            if (rowDate == null && amountLine == null && timeOnlyMinute >= 0) {
+                long day = groupDate != null ? groupDate.ts : baseDay;
+                String source = groupDate != null ? groupDate.source : "base";
+                if (day > 0) {
+                    long t = day + timeOnlyMinute * 60000L;
+                    if (!assignUnresolvedTime(out, t, source)) {
+                        // 顶部状态栏的孤立时间（前面没有交易、也没有日期组头）不是交易时间。
+                        if (!out.items.isEmpty() || groupDate != null) pendingMinute = timeOnlyMinute;
+                    }
+                } else {
+                    // 顶部状态栏的孤立时间不是交易时间，不能仅因为它没基准日就弹日期选择。
+                    if (!out.items.isEmpty() || groupDate != null) {
+                        out.needsBaseDate = true;
+                        pendingMinute = timeOnlyMinute;
                     }
                 }
             }
@@ -328,20 +445,237 @@ public final class OcrParser {
                 continue;
             }
 
+            long ts = 0;
+            String dateSource = "missing";
+            if (rowDate != null) {
+                ts = rowDate.ts;
+                dateSource = rowDate.ts > 0 ? rowDate.source : "missing";
+            } else if (pendingDate != null) {
+                ts = pendingDate.ts;
+                dateSource = pendingDate.ts > 0 ? pendingDate.source : "missing";
+            } else {
+                int minute = timeOnlyMinute >= 0 ? timeOnlyMinute : pendingMinute;
+                if (minute >= 0) {
+                    long day = groupDate != null ? groupDate.ts : baseDay;
+                    if (day > 0) {
+                        ts = day + minute * 60000L;
+                        dateSource = groupDate != null ? groupDate.source : "base";
+                    } else {
+                        out.needsBaseDate = true;
+                    }
+                }
+            }
+
             Hit h = new Hit();
             h.cents = cents;
             h.kind = "+".equals(sign) ? 1 : 0;
             h.merchant = merchant;
-            h.ts = pendingTime;
+            h.ts = ts;
+            h.dateSource = dateSource;
             h.category = Rules.guessCategory(merchant, merchant, h.kind);
             h.uncertain = amountLine.confidence > 0f && amountLine.confidence < LOW_CONF;
             h.amtCenter = (amountLine.top + amountLine.bottom) / 2;
             h.amtTol = Math.max(20, amountLine.bottom - amountLine.top);
             out.items.add(h);
             pendingMerchant = "";
-            pendingTime = 0;
+            pendingDate = null;
+            pendingMinute = -1;
         }
         return out;
+    }
+
+    private static long startOfDay(long ms) {
+        if (ms <= 0) return 0;
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(ms);
+        c.set(Calendar.HOUR_OF_DAY, 0);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        return c.getTimeInMillis();
+    }
+
+    private static DateVal relativeDay(String label, long baseDay) {
+        if (baseDay <= 0) return new DateVal(0, "relative", true);
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(baseDay);
+        if ("昨天".equals(label)) c.add(Calendar.DAY_OF_MONTH, -1);
+        else if ("前天".equals(label)) c.add(Calendar.DAY_OF_MONTH, -2);
+        return new DateVal(c.getTimeInMillis(), "relative", false);
+    }
+
+    private static DateVal relativeWithTime(String label, int hh, int mm, long baseDay) {
+        if (baseDay <= 0) return new DateVal(0, "relative", true);
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(baseDay);
+        if ("昨天".equals(label)) c.add(Calendar.DAY_OF_MONTH, -1);
+        else if ("前天".equals(label)) c.add(Calendar.DAY_OF_MONTH, -2);
+        c.set(Calendar.HOUR_OF_DAY, hh);
+        c.set(Calendar.MINUTE, mm);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        return new DateVal(c.getTimeInMillis(), "relative", false);
+    }
+
+    /**
+     * 日期没有年份时定年：
+     * - 年份标题有月份时，用标题月份和日期月份判断回绕（12月头→1月组=下一年；1月头→12月组=上一年），
+     *   老账单的跨年也成立（2024年12月31日 → 1月1日 = 2025-01-01）；
+     * - 标题推出来的日期若仍晚于截图基准日（允许 1 天），再按基准日取“不晚于 base 的最近一年”；
+     * - 没有年份标题时按基准日定年；没有基准日则由调用方要求选基准日。
+     */
+    private static int inferYear(int headerYear, int headerMonth, int mo, int d, long baseDay) {
+        int headerRoll = 0;
+        if (headerYear > 0) {
+            headerRoll = headerYear;
+            if (headerMonth > 0) {
+                if (headerMonth >= 10 && mo <= 3) headerRoll = headerYear + 1;
+                else if (headerMonth <= 3 && mo >= 10) headerRoll = headerYear - 1;
+            }
+        }
+        if (baseDay <= 0) return headerRoll;
+        if (headerRoll > 0) {
+            long hc = makeMillis(headerRoll, mo, d, 0, 0);
+            if (hc > 0 && hc <= baseDay + DAY_MS) return headerRoll;
+        }
+        try {
+            Calendar base = Calendar.getInstance();
+            base.setTimeInMillis(baseDay);
+            int by = base.get(Calendar.YEAR);
+            long cand = makeMillis(by, mo, d, 0, 0);
+            if (cand <= 0) return headerRoll;
+            if (cand > baseDay + DAY_MS) {
+                long c2 = makeMillis(by - 1, mo, d, 0, 0);
+                return c2 > 0 ? by - 1 : headerRoll;
+            }
+            return by;
+        } catch (Throwable t) {
+            return headerRoll;
+        }
+    }
+
+    private static boolean isGroupHeader(String s) {
+        if (s == null) return false;
+        String x = normalize(s).trim();
+        return BILL_GROUP_REL.matcher(x).matches()
+                || BILL_GROUP_MD.matcher(x).matches()
+                || BILL_GROUP_NUM.matcher(x).matches()
+                || BILL_GROUP_FULL.matcher(x).matches();
+    }
+
+    private static boolean looksLikeBillDate(String s) {
+        if (s == null) return false;
+        String x = normalize(s).trim();
+        return BILL_FULL_TIME.matcher(x).find()
+                || BILL_REL_TIME.matcher(x).find()
+                || BILL_MD_TIME.matcher(x).find()
+                || BILL_NUM_MD_TIME.matcher(x).find();
+    }
+
+    /** 只返回“没有年份的月日”的月份；完整年月日或相对日期返回 0。 */
+    private static int ambiguousMonth(String s) {
+        if (s == null) return 0;
+        String x = normalize(s).trim();
+        if (BILL_FULL_TIME.matcher(x).find() || BILL_GROUP_FULL.matcher(x).matches()) return 0;
+        Matcher m = BILL_GROUP_MD.matcher(x);
+        if (m.matches()) return Integer.parseInt(m.group(1));
+        m = BILL_GROUP_NUM.matcher(x);
+        if (m.matches()) return Integer.parseInt(m.group(1));
+        m = BILL_MD_TIME.matcher(x);
+        if (m.find()) return Integer.parseInt(m.group(1));
+        m = BILL_NUM_MD_TIME.matcher(x);
+        if (m.find()) return Integer.parseInt(m.group(1));
+        return 0;
+    }
+
+    /**
+     * 无截图基准日时，年份标题下的月日若跨月/与标题月份不一致，不能只靠标题定年，
+     * 让调用方弹整图日期选择。
+     */
+    private static int trackAmbiguousMonth(Bill out, int month, long baseDay, int activeYear,
+                                           int headerMonth, int lastMonth) {
+        if (month <= 0 || baseDay > 0 || activeYear <= 0) return lastMonth;
+        if ((headerMonth > 0 && month != headerMonth) || (lastMonth > 0 && month != lastMonth)) {
+            out.needsBaseDate = true;
+        }
+        return month;
+    }
+
+    private static DateVal resolveGroupDate(String rowText, int headerYear, int headerMonth,
+                                            long baseDay) {
+        if (rowText == null) return null;
+        String s = normalize(rowText).trim();
+        Matcher m = BILL_GROUP_REL.matcher(s);
+        if (m.matches()) return relativeDay(m.group(1), baseDay);
+        m = BILL_GROUP_FULL.matcher(s);
+        if (m.matches()) {
+            return new DateVal(makeMillis(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)),
+                    Integer.parseInt(m.group(3)), 0, 0), "group", false);
+        }
+        m = BILL_GROUP_MD.matcher(s);
+        if (m.matches()) {
+            int year = inferYear(headerYear, headerMonth,
+                    Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), baseDay);
+            if (year == 0) return new DateVal(0, "group", true);
+            long t = makeMillis(year, Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), 0, 0);
+            return t > 0 ? new DateVal(t, "group", false) : new DateVal(0, "group", true);
+        }
+        m = BILL_GROUP_NUM.matcher(s);
+        if (m.matches()) {
+            int year = inferYear(headerYear, headerMonth,
+                    Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), baseDay);
+            if (year == 0) return new DateVal(0, "group", true);
+            long t = makeMillis(year, Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), 0, 0);
+            return t > 0 ? new DateVal(t, "group", false) : new DateVal(0, "group", true);
+        }
+        return null;
+    }
+
+    private static DateVal resolveBillTime(String line, int headerYear, int headerMonth,
+                                           long baseDay) {
+        String s = normalize(line);
+        Matcher m = BILL_FULL_TIME.matcher(s);
+        if (m.find()) {
+            long t = makeMillis(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)),
+                    Integer.parseInt(m.group(3)), Integer.parseInt(m.group(4)),
+                    Integer.parseInt(m.group(5)));
+            return new DateVal(t, t > 0 ? "full" : "missing", false);
+        }
+        m = BILL_REL_TIME.matcher(s);
+        if (m.find()) {
+            return relativeWithTime(m.group(1), Integer.parseInt(m.group(2)),
+                    Integer.parseInt(m.group(3)), baseDay);
+        }
+        m = BILL_MD_TIME.matcher(s);
+        if (m.find()) {
+            int mo = Integer.parseInt(m.group(1));
+            int d = Integer.parseInt(m.group(2));
+            int year = inferYear(headerYear, headerMonth, mo, d, baseDay);
+            if (year == 0) return new DateVal(0, "row", true);
+            long t = makeMillis(year, mo, d, Integer.parseInt(m.group(3)), Integer.parseInt(m.group(4)));
+            return new DateVal(t, t > 0 ? "row" : "missing", t <= 0);
+        }
+        m = BILL_NUM_MD_TIME.matcher(s);
+        if (m.find()) {
+            int mo = Integer.parseInt(m.group(1));
+            int d = Integer.parseInt(m.group(2));
+            int year = inferYear(headerYear, headerMonth, mo, d, baseDay);
+            if (year == 0) return new DateVal(0, "row", true);
+            long t = makeMillis(year, mo, d, Integer.parseInt(m.group(3)), Integer.parseInt(m.group(4)));
+            return new DateVal(t, t > 0 ? "row" : "missing", t <= 0);
+        }
+        return new DateVal(0, "missing", false);
+    }
+
+    private static boolean assignUnresolvedTime(Bill out, long ts, String source) {
+        if (out == null || out.items.isEmpty()) return false;
+        Hit last = out.items.get(out.items.size() - 1);
+        if (last.ts == 0) {
+            last.ts = ts;
+            last.dateSource = source;
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -484,8 +818,15 @@ public final class OcrParser {
         decideKind(h, text, h.cents);
         h.merchant = findMerchant(text);
         h.ts = findTime(text);
+        h.tradeNo = findTradeNo(text);
         h.category = Rules.guessCategory(h.merchant, text, h.kind);
         return h;
+    }
+
+    private static String findTradeNo(String text) {
+        if (text == null) return "";
+        Matcher m = TRADE_NO.matcher(normalize(text));
+        return m.find() ? m.group(1).trim() : "";
     }
 
     /**

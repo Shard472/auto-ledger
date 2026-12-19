@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="小账 · 靛蓝账本">
+  <defs>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#F3F8FF"/>
+      <stop offset="1" stop-color="#C6E0FF"/>
+    </linearGradient>
+    <linearGradient id="cover" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#5B79C9"/>
+      <stop offset="1" stop-color="#354989"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#paper)" d="M0 0H512V512H0Z"/>
+  <g transform="rotate(-8 256 256)">
+    <rect x="130" y="109" width="254" height="318" rx="40" fill="#7399D0" opacity=".24"/>
+    <rect x="130" y="94" width="254" height="318" rx="38" fill="#23366D"/>
+    <rect x="142" y="327" width="230" height="72" rx="25" fill="#FFFDFA"/>
+    <path d="M168 383H370" stroke="#CBD9F2" stroke-width="6" stroke-linecap="round"/>
+    <path d="M130 132Q130 94 168 94H358Q384 94 384 120V345Q384 367 362 367H167Q143 367 130 383Z" fill="url(#cover)"/>
+    <path d="M130 132Q130 94 168 94H183V367H167Q143 367 130 383Z" fill="#304584"/>
+    <path d="M184 99V362" stroke="#89A5ED" stroke-width="6" opacity=".65"/>
+    <path d="M229 231L266 268L333 193" fill="none" stroke="#FFE19A" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M302 368H343V427L322.5 413L302 427Z" fill="#F3BC62"/>
+  </g>
+</svg>

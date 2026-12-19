@@ -30,11 +30,14 @@ public final class ImportPlanner {
         public final int action;
         public final Txn row;
         public final long targetId;
+        /** 原文件第几行（1 起），用于失败定位。 */
+        public final int rowNo;
 
-        Op(int action, Txn row, long targetId) {
+        Op(int action, Txn row, long targetId, int rowNo) {
             this.action = action;
             this.row = row;
             this.targetId = targetId;
+            this.rowNo = rowNo;
         }
     }
 
@@ -62,10 +65,12 @@ public final class ImportPlanner {
         Set<Long> used = new HashSet<Long>();
         Set<String> seenInFile = new HashSet<String>();
 
+        int rowNo = 0;
         for (Txn row : rows) {
+            rowNo++;
             if (row == null) continue;
             if (forceAll) {
-                plan.ops.add(new Op(ADD, row, 0));
+                plan.ops.add(new Op(ADD, row, 0, rowNo));
                 plan.added++;
                 continue;
             }
@@ -73,7 +78,7 @@ public final class ImportPlanner {
             String key = rowKey(row);
             if (key != null && seenInFile.contains(key)) {
                 // 同一份文件里前面已经处理过完全相同的行，不再重复入账。
-                plan.ops.add(new Op(SKIP, row, 0));
+                plan.ops.add(new Op(SKIP, row, 0, rowNo));
                 plan.duplicates++;
                 continue;
             }
@@ -82,7 +87,7 @@ public final class ImportPlanner {
             Txn byTradeNo = findTradeMatch(row, pool, used);
             if (byTradeNo != null) {
                 used.add(byTradeNo.id);
-                plan.ops.add(new Op(ENRICH, row, byTradeNo.id));
+                plan.ops.add(new Op(ENRICH, row, byTradeNo.id, rowNo));
                 plan.duplicates++;
                 plan.enriched++;
                 if (key != null) seenInFile.add(key);
@@ -94,7 +99,7 @@ public final class ImportPlanner {
             Txn exact = findExact(row, pool, used);
             if (exact != null) {
                 used.add(exact.id);
-                plan.ops.add(new Op(ENRICH, row, exact.id));
+                plan.ops.add(new Op(ENRICH, row, exact.id, rowNo));
                 plan.duplicates++;
                 plan.enriched++;
                 if (key != null) seenInFile.add(key);
@@ -105,14 +110,14 @@ public final class ImportPlanner {
             Txn near = findNearby(row, pool, used);
             if (near != null) {
                 used.add(near.id);
-                plan.ops.add(new Op(ENRICH, row, near.id));
+                plan.ops.add(new Op(ENRICH, row, near.id, rowNo));
                 plan.enriched++;
                 if (key != null) seenInFile.add(key);
                 continue;
             }
 
             // 4) 新增。
-            plan.ops.add(new Op(ADD, row, 0));
+            plan.ops.add(new Op(ADD, row, 0, rowNo));
             plan.added++;
             if (key != null) seenInFile.add(key);
         }

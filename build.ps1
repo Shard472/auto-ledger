@@ -3,10 +3,10 @@
 # aapt2 cannot handle non-ASCII paths, so sources are staged into an ASCII dir first.
 # Screenshot OCR uses Google ML Kit (bundled Chinese model) - see tools\fetch_mlkit.ps1.
 param(
-    [string]$Sdk = 'E:\AndroidBuild\sdk',
-    [string]$Jdk = 'E:\AndroidBuild\jdk-17',
-    [string]$Stage = 'E:\AndroidBuild\stage\auto-ledger',
-    [string]$Mlkit = 'E:\AndroidBuild\mlkit',
+    [string]$Sdk = $env:ANDROID_SDK_ROOT,
+    [string]$Jdk = $env:JAVA_HOME,
+    [string]$Stage = (Join-Path $env:TEMP ("ledger-" + [guid]::NewGuid().ToString("N"))),
+    [string]$Mlkit = $env:MLKIT_ROOT,
     [string]$Abis = 'arm64-v8a,armeabi-v7a'
 )
 
@@ -29,7 +29,7 @@ $env:PATH = "$Jdk\bin;$bt;" + $env:PATH
 function Step($name) { Write-Host "`n== $name" -ForegroundColor Cyan }
 
 Step 'stage sources (ascii path)'
-if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
+if (Test-Path $Stage) { throw "stage exists" }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 Copy-Item (Join-Path $proj 'src') $Stage -Recurse -Force
 Copy-Item (Join-Path $proj 'res') $Stage -Recurse -Force
@@ -55,7 +55,7 @@ Step 'aapt2 link'
 $flats = @(Get-ChildItem "$build\res" -Recurse -Filter *.flat | ForEach-Object { $_.FullName })
 $linkArgs = @('link', '-o', "$build\base.apk", '-I', $androidJar, '--manifest', $manifest,
     '--java', "$build\gen", '--min-sdk-version', '26', '--target-sdk-version', '34',
-    '--version-code', '30', '--version-name', '1.8.3', '--auto-add-overlay')
+    '--version-code', '42', '--version-name', '2.2.0', '--auto-add-overlay')
 foreach ($f in $flats) { $linkArgs += $f }
 foreach ($f in $mlFlats) { $linkArgs += @('-R', $f) }
 & "$bt\aapt2.exe" @linkArgs
@@ -100,14 +100,11 @@ Step 'zipalign'
 if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
 
 Step 'sign'
-$ks = Join-Path $proj 'debug.keystore'
-if (-not (Test-Path $ks)) {
-    & "$Jdk\bin\keytool.exe" -genkeypair -keystore $ks -alias debug -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AutoLedger Debug,O=DSH,C=CN" 2>&1 | Out-Null
-    if (-not (Test-Path $ks)) { throw 'keystore generation failed' }
-}
-$apk = Join-Path $proj 'app-release.apk'
-if (Test-Path $apk) { Remove-Item $apk -Force }
-& "$bt\apksigner.bat" sign --ks $ks --ks-pass pass:android --key-pass pass:android --out $apk "$build\aligned.apk"
+$ks = $env:LEDGER_SIGN_KEY
+if (!$ks -or !(Test-Path $ks) -or !$env:LEDGER_APK) { throw "Set LEDGER_SIGN_KEY and LEDGER_APK first." }
+$apk = $env:LEDGER_APK
+if (Test-Path $apk) { throw "apk exists" }
+& "$bt\apksigner.bat" sign --ks $ks --out $apk "$build\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
 
 Step 'verify'

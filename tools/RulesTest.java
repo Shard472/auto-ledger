@@ -36,15 +36,15 @@ public class RulesTest {
 
         System.out.println("\n== 微信支付通知");
         Rules.Result r1 = Rules.parse("com.tencent.mm", "微信支付",
-                "支付成功\n付款金额 ¥12.00\n收款方 瑞幸咖啡");
+                "支付成功\n付款金额 ¥12.00\n收款方 星砂咖啡");
         check("微信金额", r1 == null ? null : r1.cents, 1200L);
         check("微信方向", r1 == null ? null : r1.kind, 0);
-        check("微信商户", r1 == null ? null : r1.merchant, "瑞幸咖啡");
+        check("微信商户", r1 == null ? null : r1.merchant, "星砂咖啡");
         check("微信分类", r1 == null ? null : r1.category, "餐饮");
 
         System.out.println("\n== 支付宝通知");
         Rules.Result r2 = Rules.parse("com.eg.android.AlipayGphone", "支付宝",
-                "你已成功付款 35.00元 给 滴滴出行");
+                "你已成功付款 35.00元 给 云帆打车");
         check("支付宝金额", r2 == null ? null : r2.cents, 3500L);
         check("支付宝方向", r2 == null ? null : r2.kind, 0);
         check("支付宝分类", r2 == null ? null : r2.category, "交通");
@@ -63,15 +63,15 @@ public class RulesTest {
 
         System.out.println("\n== 弱动词/裸金额（真实通知常见写法）");
         Rules.Result r5 = Rules.parse("com.eg.android.AlipayGphone", "支付宝",
-                "你已成功付款 35.50元 给 滴滴出行");
+                "你已成功付款 35.50元 给 云帆打车");
         check("已成功付款 金额", r5 == null ? null : r5.cents, 3550L);
         check("已成功付款 方向", r5 == null ? null : r5.kind, 0);
-        check("已成功付款 商户", r5 == null ? null : r5.merchant, "滴滴出行");
+        check("已成功付款 商户", r5 == null ? null : r5.merchant, "云帆打车");
         check("已成功付款 分类", r5 == null ? null : r5.category, "交通");
 
-        Rules.Result r6 = Rules.parse("com.tencent.mm", "微信支付", "支付成功 66.60 商户 海底捞");
+        Rules.Result r6 = Rules.parse("com.tencent.mm", "微信支付", "支付成功 66.60 商户 星砂火锅");
         check("裸金额", r6 == null ? null : r6.cents, 6660L);
-        check("裸金额 商户", r6 == null ? null : r6.merchant, "海底捞");
+        check("裸金额 商户", r6 == null ? null : r6.merchant, "星砂火锅");
         check("裸金额 分类", r6 == null ? null : r6.category, "餐饮");
 
         Rules.Result r7 = Rules.parse("com.icbc", "工商银行",
@@ -80,12 +80,12 @@ public class RulesTest {
 
         System.out.println("\n== 小店/饮料类");
         check("小卖部=购物", Rules.guessCategory("楼下小卖部", "", 0), "购物");
-        check("便利店=购物", Rules.guessCategory("全家便利店", "", 0), "购物");
-        check("副食店=购物", Rules.guessCategory("兴隆副食店", "", 0), "购物");
+        check("便利店=购物", Rules.guessCategory("星砂便利店", "", 0), "购物");
+        check("副食店=购物", Rules.guessCategory("云帆副食店", "", 0), "购物");
         check("饮料=餐饮", Rules.guessCategory("鲜果饮料", "", 0), "餐饮");
         check("矿泉水=餐饮", Rules.guessCategory("矿泉水", "", 0), "餐饮");
-        check("纯人名=其他", Rules.guessCategory("张三", "", 0), "其他");
-        check("扫码给个人=其他", Rules.guessCategory("张三", "收款方备注:二维码收款", 0), "其他");
+        check("纯人名=其他", Rules.guessCategory("甲某", "", 0), "其他");
+        check("扫码给个人=其他", Rules.guessCategory("甲某", "收款方备注:二维码收款", 0), "其他");
 
         System.out.println("\n== 商户优先于备注");
         check("超市买饮料=购物", Rules.guessCategory("示例超市", "饮料", 0), "购物");
@@ -101,14 +101,14 @@ public class RulesTest {
         check("交通银行+地铁仍归交通", Rules.guessCategory("交通银行", "地铁 6.00", 0), "交通");
         System.out.println("\n== 收入细分");
         check("工资", Rules.guessCategory("某某科技", "工资发放", 1), "工资");
-        check("红包", Rules.guessCategory("张三", "红包", 1), "红包");
+        check("红包", Rules.guessCategory("甲某", "红包", 1), "红包");
         check("退款", Rules.guessCategory("某店", "退款", 1), "退款");
         check("报销", Rules.guessCategory("", "报销款", 1), "报销");
         check("理财收益", Rules.guessCategory("余额宝", "收益", 1), "理财");
-        check("转账", Rules.guessCategory("李四", "转账", 1), "转账");
+        check("转账", Rules.guessCategory("乙某", "转账", 1), "转账");
         check("收入兜底", Rules.guessCategory("", "一笔款项", 1), "收入");
         check("旗舰店=购物", Rules.guessCategory("测试旗舰店", "订单", 0), "购物");
-        check("饭店仍=餐饮", Rules.guessCategory("老王饭店", "午饭", 0), "餐饮");
+        check("饭店仍=餐饮", Rules.guessCategory("星岛饭店", "午饭", 0), "餐饮");
         System.out.println("\n== 反向用例（来自缺陷报告）");
         Rules.Result n1 = Rules.parse("com.tencent.mm", "消息", "今晚拼单每人17.23元");
         check("无支付动作不算账", n1, null);

@@ -12,6 +12,10 @@ public final class ScreenParser {
         public long cents;
         public String merchant = "";
         public String page = "";   // 整页文字，写日志用
+        /** 可靠交易标识（交易单号/商户单号/订单号）；只用于本机匹配，不落原文。 */
+        public String tradeNo = "";
+        /** 0 支出 1 收入；支付成功结果页默认支出。 */
+        public int kind = 0;
     }
 
     /** 商户名的标签，命中后取后面的文本 */
@@ -52,6 +56,12 @@ public final class ScreenParser {
         if (t.length() < 2 || t.length() > 40) return false;
         if (ignored(t)) return false;
         if (looksLikeAmount(t)) return false;
+        // 单号/时间字段不是商户名
+        if (t.contains("交易单号") || t.contains("商户单号") || t.contains("订单号")
+                || t.contains("订单编号") || t.contains("交易订单号")
+                || t.contains("支付时间") || t.contains("创建时间") || t.contains("付款时间")) {
+            return false;
+        }
         // 不要时间戳、纯英文按钮
         if (t.matches(".*\\d{4}[-/年]\\d{1,2}.*")) return false;
         return true;
@@ -62,6 +72,16 @@ public final class ScreenParser {
      * @return 没金额或看起来不是支付页就返回 null
      */
     public static Hit parse(List<String> texts) {
+        Hit hit = analyze(texts);
+        if (hit == null || hit.cents <= 0) return null;
+        return hit;
+    }
+
+    /**
+     * 分析页面：金额未加载时也返回商户/交易号（cents 为 0），供结果页有限重试与
+     * “金额未识别”诊断使用。旧 parse() 保持兼容：无金额返回 null。
+     */
+    public static Hit analyze(List<String> texts) {
         if (texts == null || texts.isEmpty()) return null;
         StringBuilder sb = new StringBuilder();
         for (String t : texts) {
@@ -70,12 +90,14 @@ public final class ScreenParser {
             sb.append(t.trim());
         }
         String page = sb.toString();
+        if (page.isEmpty()) return null;
         long cents = Rules.findCents(page);
-        if (cents <= 0) return null;
 
         Hit hit = new Hit();
-        hit.cents = cents;
+        hit.cents = cents > 0 ? cents : 0;
         hit.page = page;
+        hit.tradeNo = Rules.findTradeNo(page);
+        hit.kind = screenKind(page);
 
         // 1) 标签后面那一句
         for (int i = 0; i < texts.size(); i++) {
@@ -121,6 +143,16 @@ public final class ScreenParser {
             if (looksLikeMerchant(t)) return hit(t.trim(), hit);
         }
         return hit;   // 商户为空，仍然返回金额
+    }
+
+    /** 支付结果页默认是支出；只有明确退款/收款成功才判收入，避免被“收款方”标签误导。 */
+    static int screenKind(String page) {
+        if (page == null) return 0;
+        if (page.contains("退款成功") || page.contains("退款到账") || page.contains("已退款")
+                || page.contains("收款成功") || page.contains("已收钱") || page.contains("二维码收款")) {
+            return 1;
+        }
+        return 0;
     }
 
     private static String nextValue(List<String> texts, int from) {

@@ -50,9 +50,9 @@ public class OcrParserTest {
         check("时间值", f.format(new java.util.Date(h.ts)), "2026-12-14 15:30:22");
 
         System.out.println("\n== 标签和值在同一行");
-        OcrParser.Hit h2 = OcrParser.parse("支付成功\n付款金额 ¥42.00\n收款方：海底捞\n支付时间 2026-12-14 19:20");
+        OcrParser.Hit h2 = OcrParser.parse("支付成功\n付款金额 ¥42.00\n收款方：星砂火锅\n支付时间 2026-12-14 19:20");
         check("金额", h2.cents, 4200L);
-        check("商户", h2.merchant, "海底捞");
+        check("商户", h2.merchant, "星砂火锅");
         check("分类=餐饮", h2.category, "餐饮");
 
         System.out.println("\n== 退款截图 → 收入");
@@ -106,9 +106,9 @@ public class OcrParserTest {
         ls.add(new OcrParser.Line("2026年12月", 300, 340, 60));
         ls.add(new OcrParser.Line("支出¥97.80 收入¥33.00", 300, 340, 600));
         String[] names = {"示例汉堡店", "扫二维码付款-给示例甲", "转账-转给示例乙", "二维码收款-来自示例丙",
-                "示例奶茶店", "扫二维码付款-给示例丁", "示例助学", "示例教育超市"};
+                "示例奶茶店", "扫二维码付款-给示例丁", "星砂助学", "星云超市"};
         int[] amts = {-1800, -260, -600, 3300, -200, -6600, -20, -300};
-        String[] dates = {"12月13日 17:58", "12月12日 14:16", "12月12日 12:55", "12月12日 12:55",
+        String[] dates = {"12月13日 17:39", "12月12日 14:16", "12月12日 12:55", "12月12日 12:55",
                 "12月12日 12:27", "12月12日 12:21", "12月11日 18:19", "12月10日 19:00"};
         int y = 420;
         for (int i = 0; i < names.length; i++) {
@@ -132,10 +132,10 @@ public class OcrParserTest {
         check("第4笔商户", bill.items.get(3).merchant, "二维码收款-来自示例丙");
         check("汇总行没被当成交易", bill.items.size() == 8, true);
         java.text.SimpleDateFormat bf = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm");
-        check("时间带年份", bf.format(new java.util.Date(bill.items.get(0).ts)), "2026-12-13 17:58");
+        check("时间带年份", bf.format(new java.util.Date(bill.items.get(0).ts)), "2026-12-13 17:39");
         check("第2笔时间", bf.format(new java.util.Date(bill.items.get(1).ts)), "2026-12-12 14:16");
         check("示例奶茶店=餐饮", bill.items.get(4).category, "餐饮");
-        check("示例教育超市=购物", bill.items.get(7).category, "购物");
+        check("星云超市=购物", bill.items.get(7).category, "购物");
 
         System.out.println("\n== 支付宝账单列表：今天/昨天 + 分类行 + 状态行（编造数据）");
         java.util.List<OcrParser.Line> al = new java.util.ArrayList<OcrParser.Line>();
@@ -174,19 +174,19 @@ public class OcrParserTest {
         check("第3笔时间", alipay.items.get(2).ts, daysAgoAt(1, 18, 42));
         check("分类/状态没有变成商户", alipay.items.get(2).merchant, "示例丙店");
 
-        System.out.println("\n== 账单列表兼容 12-13 17:58 与完整日期");
+        System.out.println("\n== 账单列表兼容 12-13 17:39 与完整日期");
         java.util.List<OcrParser.Line> ds = new java.util.ArrayList<OcrParser.Line>();
         ds.add(new OcrParser.Line("2026年12月", 100, 140, 60));
         ds.add(new OcrParser.Line("示例戊店", 200, 240, 60));
         ds.add(new OcrParser.Line("-5.00", 200, 240, 800));
-        ds.add(new OcrParser.Line("12-13 17:58", 250, 290, 60));
+        ds.add(new OcrParser.Line("12-13 17:39", 250, 290, 60));
         ds.add(new OcrParser.Line("示例己店", 330, 370, 60));
         ds.add(new OcrParser.Line("+6.00", 330, 370, 800));
         ds.add(new OcrParser.Line("2026-12-14 09:05", 380, 420, 60));
         OcrParser.Bill dateBill = OcrParser.parseBill(ds);
         check("短横日期列表识别", dateBill.billLike, true);
         check("短横日期笔数", dateBill.items.size(), 2);
-        check("短横日期时间", dateBill.items.get(0).ts, makeTime(2026, 12, 13, 17, 58));
+        check("短横日期时间", dateBill.items.get(0).ts, makeTime(2026, 12, 13, 17, 39));
         check("完整日期时间", dateBill.items.get(1).ts, makeTime(2026, 12, 14, 9, 5));
         check("短横日期金额", dateBill.items.get(0).cents, 500L);
         check("完整日期金额", dateBill.items.get(1).cents, 600L);
@@ -194,17 +194,17 @@ public class OcrParserTest {
         System.out.println("\n== 商户名和金额在同一行");
         java.util.List<OcrParser.Line> ls2 = new java.util.ArrayList<OcrParser.Line>();
         ls2.add(new OcrParser.Line("2026年12月", 100, 140, 60));
-        ls2.add(new OcrParser.Line("支出¥28.30 收入¥0.00", 100, 140, 600));
-        ls2.add(new OcrParser.Line("美团 -28.30", 200, 240, 60));
+        ls2.add(new OcrParser.Line("支出¥37.62 收入¥0.00", 100, 140, 600));
+        ls2.add(new OcrParser.Line("星岛 -37.62", 200, 240, 60));
         ls2.add(new OcrParser.Line("12月15日 17:03", 245, 285, 60));
-        ls2.add(new OcrParser.Line("示例书店 -46.15", 320, 360, 60));
-        ls2.add(new OcrParser.Line("12月14日 15:52", 365, 405, 60));
+        ls2.add(new OcrParser.Line("示例书店 -42.71", 320, 360, 60));
+        ls2.add(new OcrParser.Line("12月14日 16:38", 365, 405, 60));
         OcrParser.Bill bill2 = OcrParser.parseBill(ls2);
         check("笔数", bill2.items.size(), 2);
-        check("第1笔商户", bill2.items.get(0).merchant, "美团");
-        check("第1笔金额", bill2.items.get(0).cents, 2830L);
+        check("第1笔商户", bill2.items.get(0).merchant, "星岛");
+        check("第1笔金额", bill2.items.get(0).cents, 3762L);
         check("第2笔商户", bill2.items.get(1).merchant, "示例书店");
-        check("第2笔金额", bill2.items.get(1).cents, 4615L);
+        check("第2笔金额", bill2.items.get(1).cents, 4271L);
 
         System.out.println("\n== 支付成功页不应被判成账单列表");
         java.util.List<OcrParser.Line> ls3 = new java.util.ArrayList<OcrParser.Line>();
@@ -221,7 +221,7 @@ public class OcrParserTest {
         fw.add(new OcrParser.Line("支出¥2,000.00 收入¥0.00", 100, 140, 600));
         fw.add(new OcrParser.Line("示例超市", 200, 240, 60));
         fw.add(new OcrParser.Line("－18.00", 200, 240, 800));
-        fw.add(new OcrParser.Line("12月13日 17:58", 245, 285, 60));
+        fw.add(new OcrParser.Line("12月13日 17:39", 245, 285, 60));
         fw.add(new OcrParser.Line("示例奶茶店", 320, 360, 60));
         fw.add(new OcrParser.Line("−2.60", 320, 360, 800));
         fw.add(new OcrParser.Line("12月13日 17:59", 365, 405, 60));
@@ -248,7 +248,7 @@ public class OcrParserTest {
         ct.add(new OcrParser.Line("支出¥97.80 收入¥33.00", 100, 140, 600));
         ct.add(new OcrParser.Line("示例超市", 200, 240, 60, 0.95f));
         ct.add(new OcrParser.Line("-18.00", 200, 240, 800, 0.95f));
-        ct.add(new OcrParser.Line("12月13日 17:58", 245, 285, 60, 0.95f));
+        ct.add(new OcrParser.Line("12月13日 17:39", 245, 285, 60, 0.95f));
         ct.add(new OcrParser.Line("示例奶茶店", 320, 360, 60, 0.95f));
         ct.add(new OcrParser.Line("-3.00", 320, 360, 800, 0.50f));
         ct.add(new OcrParser.Line("12月13日 17:59", 365, 405, 60, 0.95f));
@@ -262,7 +262,7 @@ public class OcrParserTest {
         rc.add(new OcrParser.Line("2026年12月", 100, 140, 60));
         rc.add(new OcrParser.Line("示例奶茶店", 200, 240, 60));
         rc.add(new OcrParser.Line("-5.00", 200, 240, 800));      // 第一次把 3.00 认成 5.00
-        rc.add(new OcrParser.Line("12月13日 17:58", 245, 285, 60));
+        rc.add(new OcrParser.Line("12月13日 17:39", 245, 285, 60));
         rc.add(new OcrParser.Line("示例超市", 320, 360, 60));
         rc.add(new OcrParser.Line("-18.00", 320, 360, 800));
         rc.add(new OcrParser.Line("12月13日 17:59", 365, 405, 60));

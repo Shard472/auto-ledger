@@ -1,10 +1,11 @@
 # Prepare the ML Kit text-recognition bundle for build.ps1 (no Gradle).
 # Downloads the AARs from Google Maven, extracts jars / jni / assets / res / manifests,
 # merges all classes into one merged.jar (so d8 can consume them).
-# Output: E:\AndroidBuild\mlkit\ext\{merged.jar, jni, assets, res}
+# Output: MLKIT_ROOT\ext\{merged.jar, jni, assets, res}
 $ErrorActionPreference = 'Continue'
 $out  = $PSScriptRoot
-$dst  = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'AndroidBuild\mlkit\ext'
+if (!$env:MLKIT_ROOT) { throw 'Set MLKIT_ROOT first' }
+$dst = Join-Path $env:MLKIT_ROOT 'ext'
 if ($env:MLKIT_OUT) { $dst = $env:MLKIT_OUT }
 $tmp  = Join-Path $env:TEMP 'mlkit-fetch'
 $aar  = Join-Path $tmp 'aar'
@@ -131,7 +132,7 @@ foreach ($cj in Get-ChildItem $tmp -Filter 'cls-*.jar') {
         $z.Dispose()
     } catch {}
 }
-$jdk = 'E:\AndroidBuild\jdk-17'
+$jdk = $env:JAVA_HOME
 & "$jdk\bin\jar.exe" cf "$dst\merged.jar" -C "$tmp\allclasses" .
 Write-Host ("ML Kit ready: " + $dst + "  merged.jar=" + [math]::Round((Get-Item "$dst\merged.jar").Length / 1MB, 1) + " MB")
 exit 0

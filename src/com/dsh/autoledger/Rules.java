@@ -108,6 +108,8 @@ public final class Rules {
         public String merchant = "";
         public String category = "其他";
         public String rule = "";     // 命中的规则名，写进抓取日志便于校准
+        /** 可靠交易标识（交易单号/商户单号/订单号）；仅本机匹配用，不进诊断。 */
+        public String tradeNo = "";
     }
 
     // ---------------- 金额 ----------------
@@ -260,6 +262,39 @@ public final class Rules {
         return "";
     }
 
+    /** 交易单号/订单号等可靠标识：仅用于本机去重与补全，不写诊断和日志。 */
+    private static final Pattern TRADE_NO = Pattern.compile(
+            "(?:交易单号|商户单号|交易订单号|订单编号|订单号|交易号|支付宝交易号|微信支付单号)"
+                    + "\\s*[:：]?\\s*([A-Za-z0-9]{8,40})");
+
+    public static String findTradeNo(String text) {
+        if (text == null || text.isEmpty()) return "";
+        Matcher m = TRADE_NO.matcher(text);
+        if (m.find()) {
+            String s = m.group(1);
+            if (s == null) return "";
+            s = s.trim();
+            // 防止把纯日期/时间当交易号（如 订单号 20261217）：纯数字至少 10 位，且不是 20YYMMDD 形式。
+            if (s.matches("20\\d{6}")) return "";
+            if (s.matches("\\d+") && s.length() < 10) return "";
+            return s;
+        }
+        return "";
+    }
+
+    /**
+     * 是否“像支付相关通知”（用于未命中规则的定位，以及避免普通通知覆盖支付结果）。
+     * 只看支付/交易动词，不把普通带金额的营销、聊天、系统通知算进来。
+     */
+    public static boolean looksPaymentRelated(String title, String body) {
+        String t = (title == null ? "" : title) + " " + (body == null ? "" : body);
+        if (t.trim().isEmpty()) return false;
+        String[] keys = {"支付", "付款", "消费", "扣款", "扣费", "缴费", "收款", "到账", "入账",
+                "转账", "汇款", "退款", "退回", "交易成功", "已支付", "已付款", "支出", "收入"};
+        for (String k : keys) if (t.contains(k)) return true;
+        return false;
+    }
+
     // ---------------- 分类 ----------------
 
     public static String guessCategory(String merchant, String note, int kind) {
@@ -345,6 +380,7 @@ public final class Rules {
         r.merchant = findMerchant(text);
         r.category = guessCategory(r.merchant, text, r.kind);
         r.rule = isKnownPaymentApp(pkg) ? ("app:" + shortPkg(pkg)) : "keyword";
+        r.tradeNo = findTradeNo(text);
         return r;
     }
 

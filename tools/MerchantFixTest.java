@@ -29,7 +29,7 @@ public class MerchantFixTest {
     }
 
     public static void main(String[] args) {
-        List<String> history = L("示例优品超市", "示例奶茶店", "美团", "扫二维码付款-给示例小吃店",
+        List<String> history = L("示例优品超市", "示例奶茶店", "星岛", "扫二维码付款-给示例小吃店",
                 "转账-转给示例乙 (AA)", "示例书店", "支付宝-示例百货");
         List<String> memory = L("示例优品超市", "示例超市");
 
@@ -65,8 +65,8 @@ public class MerchantFixTest {
         check("标记已纠正", r5.corrected, true);
 
         System.out.println("\n== 拿不准不改（避免乱认）");
-        check("美团原样", fix("美团", memory, history).name, "美团");
-        check("美团不改", fix("美团", memory, history).corrected, false);
+        check("星岛原样", fix("星岛", memory, history).name, "星岛");
+        check("星岛不改", fix("星岛", memory, history).corrected, false);
         check("示例奶茶店原样", fix("示例奶茶店", memory, history).name, "示例奶茶店");
         check("回首页不乱纠正", fix("回首页", memory, history).name, "回首页");
         check("无候选原样", fix("示例便利店", memory, history).name, "示例便利店");
@@ -76,7 +76,7 @@ public class MerchantFixTest {
         check("替换 1 个", MerchantFix.dist1("示例忧品超市", "示例优品超市"), 1);
         check("多 1 个字", MerchantFix.dist1("示例优优品超市", "示例优品超市"), 1);
         check("差 2 个", MerchantFix.dist1("示例优品超市", "示例超市"), 2);
-        check("完全相同", MerchantFix.dist1("美团", "美团"), 0);
+        check("完全相同", MerchantFix.dist1("星岛", "星岛"), 0);
 
         System.out.println("\n--------------------------------");
         System.out.println("PASS=" + pass + "  FAIL=" + fail);
