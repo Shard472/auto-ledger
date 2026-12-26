@@ -767,28 +767,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 「设置 → 无障碍」里是否已经勾选本应用 */
-    private boolean accessibilityEnabled() {
-        try {
-            String flat = Settings.Secure.getString(getContentResolver(),
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            if (flat == null) return false;
-            return flat.contains(getPackageName() + "/" + ScreenReaderService.class.getName())
-                    || flat.contains(getPackageName() + "/.ScreenReaderService");
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    private void openAccessibilitySettings() {
-        try {
-            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-            Toast.makeText(this, "在列表里找到「小账」并打开", Toast.LENGTH_LONG).show();
-        } catch (Throwable t) {
-            Toast.makeText(this, "打不开系统设置，请手动到「设置 → 无障碍」里开启", Toast.LENGTH_LONG).show();
-        }
-    }
-
     /** 是否已加入「电池优化」白名单 */
     private boolean ignoringBatteryOptimizations() {
         try {
@@ -3746,7 +3724,8 @@ public class MainActivity extends Activity {
         // ---- 自动记账 ----
         LinearLayout auto = card();
         final boolean access = Notify.listenerEnabled(this);
-        final boolean a11y = accessibilityEnabled();
+        final int reader = Notify.a11yState(this);
+        final boolean a11y = reader == A11yAlertLogic.OBS_ON;
         auto.addView(settingsHeader("自动记账", "运行状态 ›", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -3765,14 +3744,18 @@ public class MainActivity extends Activity {
                 }));
         auto.addView(Ui.divider(this));
         auto.addView(settingRow("无障碍读屏",
-                Ui.tv(this, (a11y ? "已开启" : "未开启") + " ›", 12,
+                Ui.tv(this, (reader == A11yAlertLogic.OBS_UNKNOWN ? "待确认" : a11y ? "已开启" : "未开启") + " ›", 12,
                         a11y ? Ui.INC : Ui.HINT, false),
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        openAccessibilitySettings();
+                        ReadingGuide.open(MainActivity.this, false);
                     }
                 }));
+        auto.addView(Ui.divider(this));
+        auto.addView(settingRow("自动记账使用指南",
+                Ui.tv(this, "查看 ›", 12, Ui.ACC, false),
+                new View.OnClickListener() { public void onClick(View v) { ReadingGuide.open(MainActivity.this, true); } }));
         auto.addView(Ui.divider(this));
         Switch a11yAlertSw = new Switch(this);
         a11yAlertSw.setChecked(Notify.a11yAlertEnabled(this));

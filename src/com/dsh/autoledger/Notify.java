@@ -281,6 +281,12 @@ public class Notify {
         }
     }
 
+    static boolean hasUsedReader(Context c) {
+        SharedPreferences p = prefs(c);
+        return p.getBoolean(K_V4_WAS_ON, false) || p.getBoolean(K_A11Y_WAS_ON, false)
+                || p.getLong(K_V4_OFF_TS, 0L) > 0;
+    }
+
     /** 读取系统无障碍设置里本应用是否勾选；读取失败返回 OBS_UNKNOWN（不当作关闭）。 */
     public static int a11yState(Context c) {
         try {

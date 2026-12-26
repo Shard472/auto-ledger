@@ -55,7 +55,7 @@ Step 'aapt2 link'
 $flats = @(Get-ChildItem "$build\res" -Recurse -Filter *.flat | ForEach-Object { $_.FullName })
 $linkArgs = @('link', '-o', "$build\base.apk", '-I', $androidJar, '--manifest', $manifest,
     '--java', "$build\gen", '--min-sdk-version', '26', '--target-sdk-version', '34',
-    '--version-code', '42', '--version-name', '2.2.0', '--auto-add-overlay')
+    '--version-code', '43', '--version-name', '2.2.1', '--auto-add-overlay')
 foreach ($f in $flats) { $linkArgs += $f }
 foreach ($f in $mlFlats) { $linkArgs += @('-R', $f) }
 & "$bt\aapt2.exe" @linkArgs

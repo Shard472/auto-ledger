@@ -239,6 +239,10 @@ public class AutoStatusPage {
     }
 
     private static void openA11ySettings(final Activity a) {
+        ReadingGuide.open(a, false);
+    }
+
+    static void launchReaderSettings(final Activity a) {
         if (tryOpenA11yDetail(a)) return;
         if (tryOpenSystemA11y(a)) return;
         Toast.makeText(a, "打不开无障碍设置，请手动到：系统设置 → 无障碍 → 小账",
